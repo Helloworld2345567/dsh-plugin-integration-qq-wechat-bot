@@ -6,7 +6,7 @@
 
 On Windows 10/11, use PowerShell 7 and prepare:
 
-- Node.js 24+, Python 3.12 or 3.13, and DeepSeek Harness `0.2.1-rc.5`;
+- Node.js 24+, Python 3.12 or 3.13, and DeepSeek Harness `0.2.2-rc.5`;
 - `ffmpeg` and `ffprobe` for audio/video;
 - npm registry access and accounts for QQ/WeChat authorization.
 

@@ -2,7 +2,7 @@
 
 简体中文 | [English](../en/CONTRIBUTING.md)
 
-开发环境使用 Node.js 24+、Python 3.12/3.13、DeepSeek Harness `0.2.1-rc.5`；Windows 使用 PowerShell 7。初始化和按变更选择检查见[开发指南](development.md)，命令用途、测试隔离与 CI 见[测试契约](testing.md)，模块依赖见[架构边界](architecture-boundaries.md)。
+开发环境使用 Node.js 24+、Python 3.12/3.13、DeepSeek Harness `0.2.2-rc.5`；Windows 使用 PowerShell 7。初始化和按变更选择检查见[开发指南](development.md)，命令用途、测试隔离与 CI 见[测试契约](testing.md)，模块依赖见[架构边界](architecture-boundaries.md)。
 
 ## 双语维护规范
 

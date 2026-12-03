@@ -11,6 +11,8 @@ import type {} from '@deepseek-ai/dsh-time-context';
 import {PiAiAdapter,type ResolvedPiAiProviderProfile} from '@deepseek-ai/dsh-llm-pi-ai';
 import {fauxProvider,fauxAssistantMessage,InMemoryCredentialStore} from '@earendil-works/pi-ai';
 import type {} from '../../src/index.js';
+import type {Agent} from '@deepseek-ai/dsh-agent';
+import type {ResolvedToolSet} from '@deepseek-ai/dsh-tools';
 import type {NativeHarness} from '../../src/harness/bridge.js';
 import {scopeKey} from '../../src/core/identity.js';
 import {sessionWorkingDirectory} from '../../src/core/workspaces.js';
@@ -122,6 +124,15 @@ export async function apply(ctx:Context){
     const binding=sessions.binding(scope);const msg=(id:string,text:string):InboundMessage=>({id,text,scope,attachments:[],reply:{target:scope.channelId,kind:scope.kind,msgId:id},timestamp:Date.now()});
     const toolJson=(result:any)=>{assert.equal(result.isError,false,JSON.stringify(result));return JSON.parse(result.content.filter((block:any)=>block.type==='text').map((block:any)=>block.text).join(''));};
     const noHostPaths=(value:unknown)=>{const json=JSON.stringify(value);assert.doesNotMatch(json,/"(?:path|resourceBase|candidateRoot|directory|workingDirectory)"/);assert.ok(!json.includes(JSON.stringify(home).slice(1,-1)),'catalog must not expose the host data directory');};
+    // Port the pre-0.2.2 single-call convenience onto the batch executor while
+    // keeping the settled per-call result the tests assert on. Direct callers
+    // predate step-time activation, so admit every visible registration; guards
+    // and restrictions still decide whether the call may run.
+    const execTool=async(toolsCtx:Context,input:{name:string;arguments:unknown;callId:ToolCallId;agent?:Agent;signal:AbortSignal})=>{
+      const toolSet:ResolvedToolSet={dispose:()=>{},view:scope=>new Map(toolsCtx.tools.definitions(scope).map(definition=>[definition.name,definition]))};
+      const batch=await toolsCtx.tools.execute({calls:[{type:'tool-call',id:input.callId,name:input.name,arguments:JSON.stringify(input.arguments)}],signal:input.signal,agent:input.agent,toolSet});
+      const settled=batch.results.find(result=>result.callId===input.callId);assert.ok(settled,`tool batch must settle ${input.callId}`);return settled.result;
+    };
     inbox.accept(msg('first','我喜欢绿茶'));
     let firstChunkAt:number|undefined;
     beforeFinal=()=>{
@@ -203,7 +214,7 @@ export async function apply(ctx:Context){
       assert.equal(bridge.live.get(staged.binding.sessionId)!.loadedTools.size,0,'even the loader must wait for preceding text delivery');
       const stagedParent=bridge.live.get(staged.binding.sessionId)!.agent;
       const childId='staged-child-'+staged.binding.sessionId;stagedCases.set(childId,{steps:[{text:'CHILD_PRIVATE_BODY'}],calls:0});
-      const stagedChild=await ctx.agents.create({sessionId:childId as any,parentAgent:stagedParent,agentOptions:{provider:'bot-fixture-staged',model:'first'}});
+      const stagedChild=await ctx.agents.create({sessionId:childId as any,meta:{parentSession:stagedParent.id,origin:'subagent'},agentOptions:{provider:'bot-fixture-staged',model:'first'}});
       try{stagedChild.agent.followup({id:MessageId('staged-child-input'),role:'user',source:{kind:'user'},content:[{type:'text',text:'只向父任务返回子任务结果。'}]});await stagedChild.agent.whenIdle();assert.deepEqual(stagedText.map(event=>event.text),['FIRST_PROGRESS'],'child text must not enter the parent channel callback');}finally{await stagedChild.dispose();}
       releaseStage();const result=await stagedWork;
       assert.deepEqual(stagedText.map(event=>event.text),['FIRST_PROGRESS','SECOND_PROGRESS'],'pre-tool text must be delivered once in native message order');
@@ -257,20 +268,20 @@ export async function apply(ctx:Context){
 
     const tools=ctx.tools.schemas(agent).map(t=>t.name);assert.ok(tools.includes('media_download'));assert.ok(tools.includes('media_analysis'));assert.ok(!tools.includes('bot_media'));assert.ok(tools.includes('media_transform'));assert.ok(!tools.includes('pwsh'));assert.ok(!tools.includes('spawn_agent'));
     const beforeDeniedLoad=[...bridge.live.get(binding.sessionId)!.loadedTools];
-    const deniedLoad=await ctx.tools.execute({name:'bot_tools',arguments:{names:['pwsh']},callId:ToolCallId('ordinary-load-host-tool'),agent,signal:AbortSignal.timeout(5000)});
+    const deniedLoad=await execTool(ctx,{name:'bot_tools',arguments:{names:['pwsh']},callId:ToolCallId('ordinary-load-host-tool'),agent,signal:AbortSignal.timeout(5000)});
     assert.equal(deniedLoad.isError,true);assert.match(JSON.stringify(deniedLoad),/TOOL_NOT_AVAILABLE/);assert.deepEqual([...bridge.live.get(binding.sessionId)!.loadedTools],beforeDeniedLoad,'a rejected load must not alter tool disclosure');
-    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){assert.ok(!tools.includes(name),`${name} schema must be hidden from ordinary channel callers`);const denied=await ctx.tools.execute({name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('ordinary-'+name),agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true,`${name} must deny ordinary channel callers`);}
+    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){assert.ok(!tools.includes(name),`${name} schema must be hidden from ordinary channel callers`);const denied=await execTool(ctx,{name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('ordinary-'+name),agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true,`${name} must deny ordinary channel callers`);}
     for(const name of ['bot_session','bot_skills'])assert.ok(tools.includes(name),`${name} basic schema must be available to ordinary users`);
-    for(const action of ['help','status','list']){const result=toolJson(await ctx.tools.execute({name:'bot_session',arguments:{action},callId:ToolCallId('ordinary-session-'+action),agent,signal:AbortSignal.timeout(5000)}));assert.equal(result.action,action);if(action==='status')assert.equal(result.sessionId,binding.sessionId);if(action==='list')assert.ok(result.sessions.every((item:any)=>item.sessionId===binding.sessionId));}
-    const ordinarySkills=toolJson(await ctx.tools.execute({name:'bot_skills',arguments:{action:'list'},callId:ToolCallId('ordinary-skills-list'),agent,signal:AbortSignal.timeout(5000)}));assert.ok(ordinarySkills.skills.length>0);assert.ok(ordinarySkills.skills.every((item:any)=>item.enabled===true));noHostPaths(ordinarySkills);
-    const ordinarySkillWrite=await ctx.tools.execute({name:'bot_skills',arguments:{action:'disable',name:'image-generation'},callId:ToolCallId('ordinary-skills-disable'),agent,signal:AbortSignal.timeout(5000)});assert.equal(ordinarySkillWrite.isError,true);
+    for(const action of ['help','status','list']){const result=toolJson(await execTool(ctx,{name:'bot_session',arguments:{action},callId:ToolCallId('ordinary-session-'+action),agent,signal:AbortSignal.timeout(5000)}));assert.equal(result.action,action);if(action==='status')assert.equal(result.sessionId,binding.sessionId);if(action==='list')assert.ok(result.sessions.every((item:any)=>item.sessionId===binding.sessionId));}
+    const ordinarySkills=toolJson(await execTool(ctx,{name:'bot_skills',arguments:{action:'list'},callId:ToolCallId('ordinary-skills-list'),agent,signal:AbortSignal.timeout(5000)}));assert.ok(ordinarySkills.skills.length>0);assert.ok(ordinarySkills.skills.every((item:any)=>item.enabled===true));noHostPaths(ordinarySkills);
+    const ordinarySkillWrite=await execTool(ctx,{name:'bot_skills',arguments:{action:'disable',name:'image-generation'},callId:ToolCallId('ordinary-skills-disable'),agent,signal:AbortSignal.timeout(5000)});assert.equal(ordinarySkillWrite.isError,true);
     assert.equal(ctx.permissionPresets.current(agent.session),'read-only');assert.ok(tools.includes('skill'));
-    const hidden=await ctx.tools.execute({name:'skill',arguments:{name:'private-global-skill'},callId:ToolCallId('hidden-skill'),agent,signal:AbortSignal.timeout(5000)});assert.equal(hidden.isError,true);
-    const denied=await agent.ctx.tools.execute({name:'pwsh',arguments:{command:'Write-Output should-not-run'},callId:ToolCallId('denied'),agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true);
+    const hidden=await execTool(ctx,{name:'skill',arguments:{name:'private-global-skill'},callId:ToolCallId('hidden-skill'),agent,signal:AbortSignal.timeout(5000)});assert.equal(hidden.isError,true);
+    const denied=await execTool(agent.ctx,{name:'pwsh',arguments:{command:'Write-Output should-not-run'},callId:ToolCallId('denied'),agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true);
     runtime.saveBot({...bots.bot('fixture'),trustedUsers:['alice']});
     await bridge.run(binding,[msg('trusted','可信私聊测试')],AbortSignal.timeout(30000));
     assert.equal(ctx.permissionPresets.current(agent.session),'danger-full-access');assert.ok(ctx.tools.schemas(agent).some(t=>t.name==='pwsh'));
-    const executed=await ctx.tools.execute({name:'pwsh',arguments:{command:"Write-Output 'trusted-fixture'"},callId:ToolCallId('trusted-command'),agent,signal:AbortSignal.timeout(15000)});assert.equal(executed.isError,false,JSON.stringify(executed));
+    const executed=await execTool(ctx,{name:'pwsh',arguments:{command:"Write-Output 'trusted-fixture'"},callId:ToolCallId('trusted-command'),agent,signal:AbortSignal.timeout(15000)});assert.equal(executed.isError,false,JSON.stringify(executed));
     // Job directories add only .bot/jobs/<job> below the already isolated scope workspace.
     assert.equal(historyLocations.find(binding.sessionId),undefined,'turns must not create automatic readable exports');
     const originalCwd=ctx.workingDirectory.get(agent.session),customRoot=path.join(process.env.BOT_TEST_TMP!,'cwd 空格 & literal'),customBot={...bots.bot('fixture'),workingDirectory:customRoot},customCwd=sessionWorkingDirectory(customBot,binding.key,binding.sessionId,home);await mkdir(customRoot,{recursive:true});await writeFile(path.join(originalCwd,'workspace-proof.txt'),'CUSTOM_WORKSPACE_PROOF');await writeFile(path.join(customRoot,'keep-user-file.txt'),'KEEP_USER_FILE');
@@ -278,10 +289,10 @@ export async function apply(ctx:Context){
     await bridge.run(binding,[msg('workspace-switch','在指定目录中继续对话')],AbortSignal.timeout(30000));assert.equal(agent.id,binding.sessionId);assert.equal(ctx.workingDirectory.get(agent.session),await realpath(customCwd));assert.ok(JSON.stringify(requests.at(-1)!.messages).includes('我喜欢绿茶'));
     await assert.rejects(readFile(path.join(originalCwd,'workspace-proof.txt')),{code:'ENOENT'});
     assert.doesNotMatch(requestText(requests.at(-1)!),/The working directory changed from/);assert.ok(!agent.session.snapshotEvents().some(event=>event.type==='user/message'&&event.data.source.kind==='working-directory'),'actual cwd changes retain their directory event and context without adding a user notice');
-    const inDirectory=await ctx.tools.execute({name:'pwsh',arguments:{command:"Get-Content -LiteralPath './workspace-proof.txt'"},callId:ToolCallId('workspace-command'),agent,signal:AbortSignal.timeout(15000)});assert.equal(inDirectory.isError,false,JSON.stringify(inDirectory));assert.ok(JSON.stringify(inDirectory).includes('CUSTOM_WORKSPACE_PROOF'),JSON.stringify(inDirectory));
-    const delivered=await ctx.tools.execute({name:'bot_send_file',arguments:{path:'workspace-proof.txt'},callId:ToolCallId('workspace-file'),agent,signal:AbortSignal.timeout(5000)});assert.equal(delivered.isError,false,JSON.stringify(delivered));
-    assert.deepEqual(toolJson(await ctx.tools.execute({name:'bot_tools',arguments:{names:['bot_send_file']},callId:ToolCallId('parent-load-before-child'),agent,signal:AbortSignal.timeout(5000)})).loaded,['bot_send_file']);
-    const child=await ctx.agents.create({sessionId:('child-'+binding.sessionId) as any,parentAgent:agent,agentOptions:{provider:'bot-fixture',model:'second'}});
+    const inDirectory=await execTool(ctx,{name:'pwsh',arguments:{command:"Get-Content -LiteralPath './workspace-proof.txt'"},callId:ToolCallId('workspace-command'),agent,signal:AbortSignal.timeout(15000)});assert.equal(inDirectory.isError,false,JSON.stringify(inDirectory));assert.ok(JSON.stringify(inDirectory).includes('CUSTOM_WORKSPACE_PROOF'),JSON.stringify(inDirectory));
+    const delivered=await execTool(ctx,{name:'bot_send_file',arguments:{path:'workspace-proof.txt'},callId:ToolCallId('workspace-file'),agent,signal:AbortSignal.timeout(5000)});assert.equal(delivered.isError,false,JSON.stringify(delivered));
+    assert.deepEqual(toolJson(await execTool(ctx,{name:'bot_tools',arguments:{names:['bot_send_file']},callId:ToolCallId('parent-load-before-child'),agent,signal:AbortSignal.timeout(5000)})).loaded,['bot_send_file']);
+    const child=await ctx.agents.create({sessionId:('child-'+binding.sessionId) as any,meta:{parentSession:agent.id,origin:'subagent'},agentOptions:{provider:'bot-fixture',model:'second'}});
     assert.equal(ctx.workingDirectory.get(child.agent.session),await realpath(customCwd));
     const disposeChildCompletion=child.agent.ctx.tools.register({name:'structured_output',description:'fixture completion',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:String(value)}]},execute:async()=>'CHILD_COMPLETION_OK'});
     try{
@@ -289,7 +300,7 @@ export async function apply(ctx:Context){
       assert.deepEqual(childPrompt.tools.map(tool=>tool.name).sort(),['bot_tools','structured_output'],'a child completion tool must be visible without loading');
       assert.equal(ctx.tools.schemas(agent).some(tool=>tool.name==='structured_output'),false,'the child completion definition must not enter the root registry');
       const rootPrompt=await agent.ctx.systemPrompt.assemble({scope:agent});assert.equal(rootPrompt.tools.some(tool=>tool.name==='structured_output'),false);
-      const completed=await ctx.tools.execute({name:'structured_output',arguments:{},callId:ToolCallId('child-completion'),agent:child.agent,signal:AbortSignal.timeout(5000)});
+      const completed=await execTool(ctx,{name:'structured_output',arguments:{},callId:ToolCallId('child-completion'),agent:child.agent,signal:AbortSignal.timeout(5000)});
       assert.equal(completed.isError,false,JSON.stringify(completed));assert.ok(completed.content.some(block=>block.type==='text'&&block.text==='CHILD_COMPLETION_OK'),'child completion must pass both channel guards');
     }finally{disposeChildCompletion();}
     assert.equal(ctx.tools.schemas(child.agent).some(tool=>tool.name==='structured_output'),false,'the temporary completion definition must be disposed');
@@ -298,7 +309,7 @@ export async function apply(ctx:Context){
     assert.deepEqual(requestTools(initialChildRequest),['bot_tools'],'a child must not inherit its parent loaded schemas');
     assert.doesNotMatch(requestText(initialChildRequest),/Use present|call present|interacting with the user through the DeepSeek Harness Web GUI|Current DeepSeek Harness Web GUI URL|DeepSeek Harness implementation checkout/);
     assert.ok(bridge.live.get(binding.sessionId)!.loadedTools.has('bot_send_file'),'a child turn must not clear its parent loaded set');
-    assert.deepEqual(toolJson(await ctx.tools.execute({name:'bot_tools',arguments:{names:['skill']},callId:ToolCallId('child-load-only'),agent:child.agent,signal:AbortSignal.timeout(5000)})).loaded,['skill']);
+    assert.deepEqual(toolJson(await execTool(ctx,{name:'bot_tools',arguments:{names:['skill']},callId:ToolCallId('child-load-only'),agent:child.agent,signal:AbortSignal.timeout(5000)})).loaded,['skill']);
     assert.equal(bridge.live.get(binding.sessionId)!.loadedTools.has('skill'),false,'loading in a child must not disclose tools in the parent');
     runtime.saveBot({...bots.bot('fixture'),configId:'default'});updateSettings({model:{provider:'bot-fixture',model:'first'}});await bridge.run(binding,[msg('switch-back','父轮切回默认')],AbortSignal.timeout(30000));
     child.agent.followup({id:MessageId('child-input'),role:'user',content:[{type:'text',text:'子任务沿用创建时的配置'}],source:{kind:'user'}});await child.agent.whenIdle();
@@ -306,13 +317,13 @@ export async function apply(ctx:Context){
     let childCancelled=false;const cancelChild=child.agent.cancel.bind(child.agent);child.agent.cancel=(cause)=>{childCancelled=true;return cancelChild(cause);};
     runtime.saveBot({...bots.bot('fixture'),trustedUsers:[]});
     assert.equal(childCancelled,true,'revocation cancels children even after the parent inbox turn has finished');
-    const revoked=await ctx.tools.execute({name:'pwsh',arguments:{command:'Write-Output must-not-run'},callId:ToolCallId('revoked-child'),agent:child.agent,signal:AbortSignal.timeout(5000)});assert.equal(revoked.isError,true);await child.dispose();
+    const revoked=await execTool(ctx,{name:'pwsh',arguments:{command:'Write-Output must-not-run'},callId:ToolCallId('revoked-child'),agent:child.agent,signal:AbortSignal.timeout(5000)});assert.equal(revoked.isError,true);await child.dispose();
     await bridge.dispose(binding.sessionId);
     await bridge.run(binding,[msg('third','重启恢复历史')],AbortSignal.timeout(30000));assert.ok(JSON.stringify(requests.at(-1)!.messages).includes('我喜欢绿茶'));assert.equal(ctx.workingDirectory.get(bridge.live.get(binding.sessionId)!.agent.session),await realpath(customCwd));
     await ctx.credentials.set(credentialRef('BOT_TEST_ANALYSIS_KEY'),'fixture-analysis-key');
     const inherited=await runtime.media.analysisProvider!.resolve(personas.config('default'),'asr');assert.equal(inherited.endpoint.baseUrl,'https://fixture.invalid/v1');assert.equal(inherited.endpoint.model,'first');assert.equal(inherited.apiKey,'fixture-analysis-key');
-    const skill=await ctx.tools.execute({name:'skill',arguments:{name:'media-analysis'},callId:ToolCallId('analysis-skill'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(skill.isError,false);const skillText=JSON.stringify(skill.content);assert.ok(skillText.includes('media_analysis'));assert.doesNotMatch(skillText,/resourceBase|workingDirectory|asset:\/\//,'bundled skill reads must not expose local resource paths');
-    const imageSkill=await ctx.tools.execute({name:'skill',arguments:{name:'image-generation'},callId:ToolCallId('image-skill-contract'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(imageSkill.isError,false);const imageSkillText=JSON.stringify(imageSkill.content);assert.match(imageSkillText,/Selected image service contract/);assert.ok(imageSkillText.includes('protocol'),'image capability contract must report protocol');assert.ok(imageSkillText.includes('model'),'image capability contract must report model');assert.doesNotMatch(imageSkillText,/workflowPath|COMFYUI|[A-Za-z]:\\/,'image skill context must not expose service paths');
+    const skill=await execTool(ctx,{name:'skill',arguments:{name:'media-analysis'},callId:ToolCallId('analysis-skill'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(skill.isError,false);const skillText=JSON.stringify(skill.content);assert.ok(skillText.includes('media_analysis'));assert.doesNotMatch(skillText,/resourceBase|workingDirectory|asset:\/\//,'bundled skill reads must not expose local resource paths');
+    const imageSkill=await execTool(ctx,{name:'skill',arguments:{name:'image-generation'},callId:ToolCallId('image-skill-contract'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(imageSkill.isError,false);const imageSkillText=JSON.stringify(imageSkill.content);assert.match(imageSkillText,/Selected image service contract/);assert.ok(imageSkillText.includes('protocol'),'image capability contract must report protocol');assert.ok(imageSkillText.includes('model'),'image capability contract must report model');assert.doesNotMatch(imageSkillText,/workflowPath|COMFYUI|[A-Za-z]:\\/,'image skill context must not expose service paths');
     const frozenComfyInstructions=bridge.live.get(binding.sessionId)!.skills['image-generation'].serviceInstructions!.comfyui;
     const openAiInstructions=imageSkill.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('\n');
     assert.ok(!openAiInstructions.includes(frozenComfyInstructions),'OpenAI image skill must not include ComfyUI instructions');
@@ -328,7 +339,7 @@ export async function apply(ctx:Context){
       '4':{class_type:'SaveImage',inputs:{images:['3',0]}},
     }));
     const readComfyModel=async(callId:string)=>{
-      const comfySkill=await ctx.tools.execute({name:'skill',arguments:{name:'image-generation'},callId:ToolCallId(callId),agent:imageLive.agent,signal:AbortSignal.timeout(5000)});
+      const comfySkill=await execTool(ctx,{name:'skill',arguments:{name:'image-generation'},callId:ToolCallId(callId),agent:imageLive.agent,signal:AbortSignal.timeout(5000)});
       assert.equal(comfySkill.isError,false);const comfySkillText=comfySkill.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('\n');
       assert.ok(comfySkillText.includes(frozenComfyInstructions),'ComfyUI skill reads must return the frozen service instructions to the model');
       assert.doesNotMatch(comfySkillText,/workflowPath|[A-Za-z]:\\|models\//,'ComfyUI guidance must expose checkpoint basenames without service or model paths');
@@ -353,7 +364,7 @@ export async function apply(ctx:Context){
     // Real image admission verifies actual decodable pixels, not an attachment path placeholder.
     const asset=await runtime.assets.save(binding.key,{kind:'image',name:'reference.png',mime:'image/png'},pixels);
     const transformAgent=bridge.live.get(binding.sessionId)!.agent;
-    const transformed=await Promise.all(['png','webp'].map(format=>ctx.tools.execute({name:'media_transform',arguments:{operation:'image_convert',inputs:[asset.id],format},callId:ToolCallId('local-transform-'+format),agent:transformAgent,signal:AbortSignal.timeout(15000)})));
+    const transformed=await Promise.all(['png','webp'].map(format=>execTool(ctx,{name:'media_transform',arguments:{operation:'image_convert',inputs:[asset.id],format},callId:ToolCallId('local-transform-'+format),agent:transformAgent,signal:AbortSignal.timeout(15000)})));
     for(let i=0;i<transformed.length;i++){
       const result=toolJson(transformed[i]);assert.equal(result.registeredForDelivery,true);assert.equal(result.assetIds.length,1);
       const output=assets.asset(binding.key,result.assetIds[0]);assert.equal(output.mime,i===0?'image/png':'image/webp');assert.ok((await runtime.assets.read(binding.key,output.id)).length>0);
@@ -367,7 +378,7 @@ export async function apply(ctx:Context){
     const imageBlock=currentPhotoUser.content.find(b=>b.type==='image')!;assert.equal(imageBlock.offloaded,undefined);
     const pixelProvider=fauxProvider({provider:'pixel-wire-fixture',models:[{id:'vision',input:['text','image']}]});let encodedImage:{data:string;mimeType:string}|undefined;let providerContextHasAsset=false;
     pixelProvider.setResponses([(context)=>{for(const message of context.messages){if(message.role!=='user'||!Array.isArray(message.content))continue;const candidate=message.content.find(b=>b.type==='image');if(candidate){encodedImage=candidate;}}providerContextHasAsset=JSON.stringify(context.messages).includes(asset.id);return fauxAssistantMessage('PIXELS_RECEIVED');}]);
-    const pixelProfile:ResolvedPiAiProviderProfile={provider:'pixel-wire-fixture',displayName:'Local pixel encoding fixture',piProvider:pixelProvider.provider,streamIdleTimeoutMs:10000,maxRequestImageBytes:1048576,requestImagePixelBudget:1048576,requestImageMaxBytes:1048576,retryPolicy:resolveRetryPolicy(undefined,'pixel-fixture'),modelErrors:new Map(),configuredMaxTokens:new Map()};
+    const pixelProfile:ResolvedPiAiProviderProfile={provider:'pixel-wire-fixture',displayName:'Local pixel encoding fixture',piProvider:pixelProvider.provider,streamIdleTimeoutMs:10000,maxRequestImageBytes:1048576,maxRequestImages:50,imageOffloadCountQuantum:10,requestImagePixelBudget:1048576,requestImageMaxBytes:1048576,retryPolicy:resolveRetryPolicy(undefined,'pixel-fixture'),modelErrors:new Map(),configuredMaxTokens:new Map()};
     const pixelProfiles=new Map([['pixel-wire-fixture',pixelProfile]]);const pixelAdapter=new PiAiAdapter({profiles:()=>pixelProfiles,resolveApiKey:async()=>undefined,resolveAttachments:()=>ctx.attachments,auth:{credentials:new InMemoryCredentialStore(),authContext:{env:async()=>undefined,fileExists:async()=>false}}});
     const pixelChunks:StreamChunk[]=[];for await(const chunk of pixelAdapter.stream({...requests.at(-1)!,provider:'pixel-wire-fixture',model:'vision',messages:[currentPhotoUser,photoContext],tools:[],signal:AbortSignal.timeout(10000)}))pixelChunks.push(chunk);
     assert.ok(encodedImage,'production adapter must pass actual base64 pixels to provider callback');assert.equal(providerContextHasAsset,true);const encodedVariant=await ctx.attachments.readImageRequest(imageBlock.attachment,pixelAdapter.imageRequestTarget('pixel-wire-fixture','vision',imageBlock.attachment));assert.deepEqual(Buffer.from(encodedImage.data,'base64'),Buffer.from(encodedVariant.data));assert.equal(encodedImage.mimeType,encodedVariant.mediaType);assert.equal(encodedVariant.width,8);assert.equal(encodedVariant.height,8);assert.ok(pixelChunks.some(c=>c.type==='block-end'&&c.block.type==='text'&&c.block.text.includes('PIXELS_RECEIVED')));
@@ -411,15 +422,15 @@ export async function apply(ctx:Context){
         const parent=bridge.live.get(binding.sessionId)!.agent;
         assert.ok(requests.at(-1)!.messages.some(message=>message.role==='tool'&&message.content.some(block=>block.type==='image')),'generated image pixels must be returned to the model as native image input');
         assert.ok(JSON.stringify(ctx.tools.schemas(parent).find(tool=>tool.name==='image_generation')!.parameters).includes('"model"'),'the image tool must expose a per-request model parameter');
-        const registered=toolJson(await ctx.tools.execute({name:'bot_send_file',arguments:{path:copyPath,mime:'image/png'},callId:ToolCallId('generated-image-copy'),agent:parent,signal:AbortSignal.timeout(5000)}));
+        const registered=toolJson(await execTool(ctx,{name:'bot_send_file',arguments:{path:copyPath,mime:'image/png'},callId:ToolCallId('generated-image-copy'),agent:parent,signal:AbortSignal.timeout(5000)}));
         assert.equal(registered.assetId,asset.id,'path registration must reuse the automatically registered image, even under a different filename');
-        const repeated=toolJson(await ctx.tools.execute({name:'bot_send_file',arguments:{path:copyPath},callId:ToolCallId('generated-image-copy-default-mime'),agent:parent,signal:AbortSignal.timeout(5000)}));
+        const repeated=toolJson(await execTool(ctx,{name:'bot_send_file',arguments:{path:copyPath},callId:ToolCallId('generated-image-copy-default-mime'),agent:parent,signal:AbortSignal.timeout(5000)}));
         assert.equal(repeated.assetId,asset.id,'omitting the MIME type must still reuse the image');
       };
       const single=await bridge.run(binding,[msg('single-image-delivery','生成一张图片并发给我')],AbortSignal.timeout(30000));
       assert.deepEqual(single.outputs,[{type:'text',text:'FINAL_ONLY'},{type:'asset',assetId:asset.id}],'automatic registration followed by path delivery must produce exactly one image');
       const different=Buffer.from(pixels);different[different.length-1]^=1;await writeFile(copyPath,different);
-      const distinct=toolJson(await ctx.tools.execute({name:'bot_send_file',arguments:{path:copyPath,append:true},callId:ToolCallId('distinct-file-same-size'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)}));
+      const distinct=toolJson(await execTool(ctx,{name:'bot_send_file',arguments:{path:copyPath,append:true},callId:ToolCallId('distinct-file-same-size'),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)}));
       assert.notEqual(distinct.assetId,asset.id,'different bytes with the same size must remain a separate attachment');
       assert.equal(bridge.live.get(binding.sessionId)!.assets.length,2);
     }finally{runtime.media.run=mediaRun;beforeFinal=undefined;runtime.saveBot({...bots.bot('fixture'),trustedUsers:[]});}
@@ -448,20 +459,20 @@ export async function apply(ctx:Context){
       const generated=await bridge.run(binding,[msg('image-skill','按参考图生成图片')],AbortSignal.timeout(30000));
       assert.equal(imageCalls,1);assert.deepEqual(generated.outputs,[{type:'text',text:'FINAL_ONLY'}]);
       const parent=bridge.live.get(binding.sessionId)!.agent;
-      const retry=await ctx.tools.execute({name:'image_generation',arguments:{operation:'edit',prompt:'Retry after failure',inputs:[asset.id]},callId:ToolCallId('retry-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(retry.isError,true);assert.equal(imageCalls,2,'a failed attempt must not consume the turn image allowance');
-      const recoveredPromise=ctx.tools.execute({name:'image_generation',arguments:{operation:'edit',prompt:'Retry after failure',inputs:[asset.id]},callId:ToolCallId('recover-image'),agent:parent,signal:AbortSignal.timeout(5000)});
-      await imageReady;const parallelPromise=ctx.tools.execute({name:'image_generation',arguments:{operation:'edit',prompt:'Parallel edit',inputs:[asset.id]},callId:ToolCallId('parallel-image'),agent:parent,signal:AbortSignal.timeout(5000)});finishImage();const parallel=await parallelPromise;assert.equal(parallel.isError,false);assert.equal(imageCalls,4);
+      const retry=await execTool(ctx,{name:'image_generation',arguments:{operation:'edit',prompt:'Retry after failure',inputs:[asset.id]},callId:ToolCallId('retry-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(retry.isError,true);assert.equal(imageCalls,2,'a failed attempt must not consume the turn image allowance');
+      const recoveredPromise=execTool(ctx,{name:'image_generation',arguments:{operation:'edit',prompt:'Retry after failure',inputs:[asset.id]},callId:ToolCallId('recover-image'),agent:parent,signal:AbortSignal.timeout(5000)});
+      await imageReady;const parallelPromise=execTool(ctx,{name:'image_generation',arguments:{operation:'edit',prompt:'Parallel edit',inputs:[asset.id]},callId:ToolCallId('parallel-image'),agent:parent,signal:AbortSignal.timeout(5000)});finishImage();const parallel=await parallelPromise;assert.equal(parallel.isError,false);assert.equal(imageCalls,4);
       const recovered=await recoveredPromise;assert.equal(recovered.isError,false,JSON.stringify(recovered));assert.equal(imageCalls,4);assert.deepEqual(bridge.live.get(binding.sessionId)!.assets,[{type:'asset',assetId:asset.id}]);
-      const duplicate=await ctx.tools.execute({name:'image_generation',arguments:{operation:'edit',prompt:'Another edit after success',inputs:[asset.id]},callId:ToolCallId('duplicate-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(duplicate.isError,false);assert.equal(imageCalls,5);
+      const duplicate=await execTool(ctx,{name:'image_generation',arguments:{operation:'edit',prompt:'Another edit after success',inputs:[asset.id]},callId:ToolCallId('duplicate-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(duplicate.isError,false);assert.equal(imageCalls,5);
       let failedCalls=0;runtime.media.run=async()=>{failedCalls++;throw Error('IMAGE_PROVIDER_FAILED');};
       for(let attempt=0;attempt<5;attempt++){
-        const failure=await ctx.tools.execute({name:'image_generation',arguments:{prompt:'Consistently failing image'},callId:ToolCallId(`bounded-image-retry-${attempt}`),agent:parent,signal:AbortSignal.timeout(5000)});
+        const failure=await execTool(ctx,{name:'image_generation',arguments:{prompt:'Consistently failing image'},callId:ToolCallId(`bounded-image-retry-${attempt}`),agent:parent,signal:AbortSignal.timeout(5000)});
         assert.equal(failure.isError,true);if(attempt===4)assert.match(JSON.stringify(failure),/IMAGE_RETRY_LIMIT/);
       }
       assert.equal(failedCalls,4,'the initial image call allows at most three model-directed retries');
       const settings=bots.bot('fixture').settings!;updateSettings({media:{...settings.media,image:{enabled:false}}});
-      const disabled=await ctx.tools.execute({name:'image_generation',arguments:{prompt:'disabled'},callId:ToolCallId('disabled-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(disabled.isError,true);assert.equal(imageCalls,5);
-      const disabledLoad=await ctx.tools.execute({name:'bot_tools',arguments:{names:['image_generation']},callId:ToolCallId('load-disabled-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(disabledLoad.isError,true);assert.match(JSON.stringify(disabledLoad),/TOOL_NOT_AVAILABLE/);assert.equal(imageCalls,5);
+      const disabled=await execTool(ctx,{name:'image_generation',arguments:{prompt:'disabled'},callId:ToolCallId('disabled-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(disabled.isError,true);assert.equal(imageCalls,5);
+      const disabledLoad=await execTool(ctx,{name:'bot_tools',arguments:{names:['image_generation']},callId:ToolCallId('load-disabled-image'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(disabledLoad.isError,true);assert.match(JSON.stringify(disabledLoad),/TOOL_NOT_AVAILABLE/);assert.equal(imageCalls,5);
     }finally{finishImage();runtime.media.run=mediaRun;}
     const audio=await runtime.assets.save(binding.key,{kind:'audio',name:'voice.wav',mime:'audio/wav'},Buffer.from('fixture'));
     let analysisCalls=0;runtime.media.run=async(_scope,operation,config,inputs)=>{assert.equal(operation,'transcribe');assert.deepEqual(inputs,[audio.id]);assert.equal(config.model?.model,'first');analysisCalls++;return{text:'SCRIPT_TRANSCRIPT',coverage:'AUDIO_MODEL_ANALYSIS',assetIds:[]};};
@@ -470,7 +481,7 @@ export async function apply(ctx:Context){
       const settings=bots.bot('fixture').settings!;
       const {personaPrompt,...draft}=personas.config('default');await writeFile(path.join(personas.personaDirectory('default'),'config.json'),JSON.stringify({...draft,skills:['image-generation']}));await runtime.applyPersonaFiles('default');
       assert.deepEqual(bots.bot('fixture').settings,settings,'applying persona files must preserve the independent bot settings');updateSettings({skills:['image-generation']});
-      for(const call of [{name:'media_analysis',arguments:{inputs:[audio.id]}},{name:'media_transform',arguments:{operation:'image_convert',inputs:[asset.id]}},{name:'skill',arguments:{name:'media-analysis'}}]){const denied=await ctx.tools.execute({...call,callId:ToolCallId('revoked-'+call.name),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true);}assert.equal(analysisCalls,1);
+      for(const call of [{name:'media_analysis',arguments:{inputs:[audio.id]}},{name:'media_transform',arguments:{operation:'image_convert',inputs:[asset.id]}},{name:'skill',arguments:{name:'media-analysis'}}]){const denied=await execTool(ctx,{...call,callId:ToolCallId('revoked-'+call.name),agent:bridge.live.get(binding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true);}assert.equal(analysisCalls,1);
     }finally{runtime.media.run=mediaRun;}
     const webChecks:string[]=[];
     if(process.env.BOT_TEST_WEB_TOOLS_SOURCE){
@@ -479,9 +490,9 @@ export async function apply(ctx:Context){
       await bridge.run(binding,[msg('web-page','读取公开测试页面')],AbortSignal.timeout(45000));
       const parent=bridge.live.get(binding.sessionId)!.agent;const schemas=ctx.tools.schemas(parent).map(t=>t.name);assert.ok(schemas.includes('web_fetch'));assert.ok(schemas.includes('web_search'));assert.ok(!schemas.includes('pwsh'));assert.equal(ctx.permissionPresets.current(parent.session),'read-only');
       const page=requests.at(-1)!.messages.filter(m=>m.role==='tool'&&m.toolCallId?.startsWith('media-')).at(-1)!;assert.ok(page.role==='tool');assert.equal(page.isError,false,JSON.stringify(page));assert.ok(JSON.stringify(page.content).includes('Example Domain'));
-      const search=await ctx.tools.execute({name:'web_search',arguments:{queries:['DeepSeek Harness official']},callId:ToolCallId('missing-search-key'),agent:parent,signal:AbortSignal.timeout(10000)});assert.equal(search.isError,true,'without search credentials this must not claim search success');
+      const search=await execTool(ctx,{name:'web_search',arguments:{queries:['DeepSeek Harness official']},callId:ToolCallId('missing-search-key'),agent:parent,signal:AbortSignal.timeout(10000)});assert.equal(search.isError,true,'without search credentials this must not claim search success');
       updateSettings({tools:bots.bot('fixture').settings!.tools.filter(t=>!['web_search','web_fetch'].includes(t))});
-      const revoked=await ctx.tools.execute({name:'web_fetch',arguments:{url:'https://example.com/'},callId:ToolCallId('revoked-web'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(revoked.isError,true);
+      const revoked=await execTool(ctx,{name:'web_fetch',arguments:{url:'https://example.com/'},callId:ToolCallId('revoked-web'),agent:parent,signal:AbortSignal.timeout(5000)});assert.equal(revoked.isError,true);
       webChecks.push('installed dsh-web-tools exposes native web tools to ordinary bot session','actual public page fetch returns Example Domain without host access','missing search key remains explicit error','web permission revocation denies later calls');
     }
     const featureChecks:string[]=['native first step exposes only bot_tools and defers requested schemas and guidance until the next step','tool loading resets each turn and is independent between parent and child agents','disabled or unauthorized tools cannot be loaded and keep their execution guards','channel prompts omit Web GUI delivery, present and Harness source orientation','user messages retain original text without platform source IDs and preference sources are resolved by the host','native pre-tool assistant bodies are delivered in order before tool execution while the final ending and artifact remain unduplicated','consumers without staged callbacks receive all completed assistant bodies','failed attempts, reasoning, raw tool output and child bodies do not enter staged delivery','rejected staged delivery stops the business tool and model continuation'];
@@ -503,14 +514,14 @@ export async function apply(ctx:Context){
     const publishSkill=async(version:string)=>{const current=personas.config('sakura'),published=await runtime.saveConfig(bridge.skillFiles.stageFiles(current,dynamicName,skillFiles(version)),current.revision),settings=bots.bot('fixture').settings!;updateSettings({skills:[...new Set([...settings.skills,dynamicName])],skillVersions:{...settings.skillVersions,[dynamicName]:published.skillVersions[dynamicName]}});return published;};
     const v1=await publishSkill('DYNAMIC_V1');
     await bridge.run(sessions.binding(scope),[msg('skill-v1','使用新技能')],AbortSignal.timeout(30000));
-    const readSkill=async(target:typeof active,tag:string)=>ctx.tools.execute({name:'skill',arguments:{name:dynamicName},callId:ToolCallId(tag),agent:target,signal:AbortSignal.timeout(5000)});
+    const readSkill=async(target:typeof active,tag:string)=>execTool(ctx,{name:'skill',arguments:{name:dynamicName},callId:ToolCallId(tag),agent:target,signal:AbortSignal.timeout(5000)});
     const firstSkill=await readSkill(active,'dynamic-v1');assert.equal(firstSkill.isError,false,JSON.stringify(firstSkill));assert.ok(JSON.stringify(firstSkill).includes('DYNAMIC_V1'));assert.ok(JSON.stringify(firstSkill).includes(v1.skillVersions[dynamicName]));
     const v1Resources=bridge.skillFiles.snapshot(v1)[dynamicName].resourceBase.path;
     const pythonCommand=`& '${process.env.BOT_PYTHON!.replaceAll("'","''")}' '${path.join(v1Resources,'scripts','proof.py').replaceAll("'","''")}'`;
     // Deliberately omit -B: shell initialization itself must protect the immutable resource tree.
-    const executedSkill=await ctx.tools.execute({name:'pwsh',arguments:{command:pythonCommand},callId:ToolCallId('dynamic-parent-python-import'),agent:active,signal:AbortSignal.timeout(15000)});assert.equal(executedSkill.isError,false,JSON.stringify(executedSkill));assert.ok(JSON.stringify(executedSkill).includes('DYNAMIC_V1'));assert.ok(JSON.stringify(executedSkill).includes('BYTECODE_ENV=1'));
+    const executedSkill=await execTool(ctx,{name:'pwsh',arguments:{command:pythonCommand},callId:ToolCallId('dynamic-parent-python-import'),agent:active,signal:AbortSignal.timeout(15000)});assert.equal(executedSkill.isError,false,JSON.stringify(executedSkill));assert.ok(JSON.stringify(executedSkill).includes('DYNAMIC_V1'));assert.ok(JSON.stringify(executedSkill).includes('BYTECODE_ENV=1'));
     assert.deepEqual((await readdir(path.join(v1Resources,'scripts'))).sort(),['helper.py','proof.py']);assert.equal(await readFile(path.join(newSessionCwd,'DYNAMIC_V1.txt'),'utf8'),'DYNAMIC_V1');await assert.rejects(readFile(path.join(customCwd,'DYNAMIC_V1.txt')),{code:'ENOENT'});assert.doesNotThrow(()=>bridge.skillFiles.snapshot(v1));
-    const frozenChild=await ctx.agents.create({sessionId:('skills-'+newBinding.sessionId) as any,parentAgent:active,agentOptions:{provider:'bot-fixture',model:'second'}});
+    const frozenChild=await ctx.agents.create({sessionId:('skills-'+newBinding.sessionId) as any,meta:{parentSession:active.id,origin:'subagent'},agentOptions:{provider:'bot-fixture',model:'second'}});
     assert.equal(ctx.workingDirectory.get(frozenChild.agent.session),await realpath(newSessionCwd));
     // A child owns a distinct native shell and must not inherit the parent's initialization marker.
     mediaCall={name:'pwsh',args:{command:pythonCommand}};frozenChild.agent.followup({id:MessageId('dynamic-child-python-input'),role:'user',content:[{type:'text',text:'在当前工作目录运行固定版本技能脚本，验证同目录 helper 导入'}],source:{kind:'user'}});await frozenChild.agent.whenIdle();
@@ -524,24 +535,24 @@ export async function apply(ctx:Context){
     featureChecks.push('new dynamic skill publishes resource directory and becomes readable next turn','dynamic skill stays frozen within an in-flight model/tool turn','parent refreshes dynamic skill next turn while child keeps original version','native parent and independent child Python imports create no bytecode inside immutable skill resources','skill execution writes output to working directory and next-turn release integrity remains valid');
 
     const privileged=ctx.tools.schemas(active).map(t=>t.name);assert.ok(privileged.includes('bot_stats'));assert.ok(privileged.includes('bot_evolve'));
-    const stats=await ctx.tools.execute({name:'bot_stats',arguments:{range:'all'},callId:ToolCallId('trusted-stats'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(stats.isError,false,JSON.stringify(stats));const totals=bridge.extensions.stats!.query({range:'all'});assert.ok(totals.summary.calls>0);assert.ok(totals.summary.knownTokens>0);assert.ok(totals.models.some(m=>m.kind==='compaction'&&m.calls>0));assert.ok(totals.models.some(m=>m.kind==='subagent'&&m.calls>0));
-    const evo=await ctx.tools.execute({name:'bot_evolve',arguments:{action:'status'},callId:ToolCallId('trusted-evolve'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(evo.isError,false,JSON.stringify(evo));
+    const stats=await execTool(ctx,{name:'bot_stats',arguments:{range:'all'},callId:ToolCallId('trusted-stats'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(stats.isError,false,JSON.stringify(stats));const totals=bridge.extensions.stats!.query({range:'all'});assert.ok(totals.summary.calls>0);assert.ok(totals.summary.knownTokens>0);assert.ok(totals.models.some(m=>m.kind==='compaction'&&m.calls>0));assert.ok(totals.models.some(m=>m.kind==='subagent'&&m.calls>0));
+    const evo=await execTool(ctx,{name:'bot_evolve',arguments:{action:'status'},callId:ToolCallId('trusted-evolve'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(evo.isError,false,JSON.stringify(evo));
     updateSettings({allowHostTools:false});
     await bridge.run(sessions.binding(scope),[msg('model-without-host','查看会话模型管理能力')],AbortSignal.timeout(30000));const noHostTools=ctx.tools.schemas(active).map(t=>t.name);assert.ok(noHostTools.includes('bot_model'),'trusted model management remains available without host tool permission');assert.ok(!noHostTools.includes('pwsh'));assert.ok(!noHostTools.includes('bot_evolve'));
-    const listedModels=await ctx.tools.execute({name:'bot_model',arguments:{action:'list'},callId:ToolCallId('trusted-model-list'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(listedModels.isError,false,JSON.stringify(listedModels));assert.ok(JSON.stringify(listedModels).includes('bot-fixture'));assert.doesNotMatch(JSON.stringify(listedModels),/contextWindow|systemPromptUpdate|toolUpdate/,'route cache diagnostics stay out of the chat model tool result');
-    const modelFrozenChild=await ctx.agents.create({sessionId:('model-'+newBinding.sessionId) as any,parentAgent:active,agentOptions:{provider:'bot-fixture',model:'second'}});
+    const listedModels=await execTool(ctx,{name:'bot_model',arguments:{action:'list'},callId:ToolCallId('trusted-model-list'),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(listedModels.isError,false,JSON.stringify(listedModels));assert.ok(JSON.stringify(listedModels).includes('bot-fixture'));assert.doesNotMatch(JSON.stringify(listedModels),/contextWindow|systemPromptUpdate|toolUpdate/,'route cache diagnostics stay out of the chat model tool result');
+    const modelFrozenChild=await ctx.agents.create({sessionId:('model-'+newBinding.sessionId) as any,meta:{parentSession:active.id,origin:'subagent'},agentOptions:{provider:'bot-fixture',model:'second'}});
     for(const name of ['bot_session','bot_persona','bot_skills','bot_schedule','bot_proactive','bot_image_control'])assert.ok(noHostTools.includes(name),`${name} must not require host permission`);
     mediaCall={name:'bot_schedule',args:{action:'create',prompt:'每天说晚安',dailyAt:'00:00',timezone:'Asia/Shanghai'}};
     await bridge.run(sessions.binding(scope),[msg('schedule-tool','每天零点主动说晚安')],AbortSignal.timeout(30000));
     const scheduled=runtime.automation.listJobs().find(job=>job.scopeKey===sessions.binding(scope).key)!;assert.ok(scheduled);assert.equal(scheduled.dailyAt,'00:00');assert.ok(scheduled.nextAt);
-    const scheduledList=toolJson(await ctx.tools.execute({name:'bot_schedule',arguments:{action:'list'},callId:ToolCallId('schedule-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(scheduledList.jobs.some((job:any)=>job.jobId===scheduled.id));noHostPaths(scheduledList);
+    const scheduledList=toolJson(await execTool(ctx,{name:'bot_schedule',arguments:{action:'list'},callId:ToolCallId('schedule-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(scheduledList.jobs.some((job:any)=>job.jobId===scheduled.id));noHostPaths(scheduledList);
     mediaCall={name:'bot_proactive',args:{action:'on'}};await bridge.run(sessions.binding(scope),[msg('proactive-tool','开启每日主动会话')],AbortSignal.timeout(30000));
     assert.equal(runtime.automation.listProactive().find(item=>item.scopeKey===sessions.binding(scope).key)?.enabled,true);
-    await ctx.tools.execute({name:'bot_schedule',arguments:{action:'delete',jobId:scheduled.id},callId:ToolCallId('schedule-delete'),agent:active,signal:AbortSignal.timeout(5000)});
-    await ctx.tools.execute({name:'bot_proactive',arguments:{action:'off'},callId:ToolCallId('proactive-off'),agent:active,signal:AbortSignal.timeout(5000)});
+    await execTool(ctx,{name:'bot_schedule',arguments:{action:'delete',jobId:scheduled.id},callId:ToolCallId('schedule-delete'),agent:active,signal:AbortSignal.timeout(5000)});
+    await execTool(ctx,{name:'bot_proactive',arguments:{action:'off'},callId:ToolCallId('proactive-off'),agent:active,signal:AbortSignal.timeout(5000)});
     featureChecks.push('native chat exposes and invokes persistent daily scheduling and proactive tools without host permission');
-    const listedPersonas=toolJson(await ctx.tools.execute({name:'bot_persona',arguments:{action:'list'},callId:ToolCallId('trusted-persona-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(listedPersonas.personas.some((item:any)=>item.id==='default'));assert.ok(listedPersonas.personas.some((item:any)=>item.id==='sakura'&&item.current));assert.doesNotMatch(JSON.stringify(listedPersonas),/"(?:currentPersonaId|sessionId|revision)":/);noHostPaths(listedPersonas);
-    const listedSkills=toolJson(await ctx.tools.execute({name:'bot_skills',arguments:{action:'list'},callId:ToolCallId('trusted-skills-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(listedSkills.skills.some((item:any)=>item.name===dynamicName&&item.enabled));assert.ok(listedSkills.skills.every((item:any)=>typeof item.description==='string'&&typeof item.available==='boolean'));assert.doesNotMatch(JSON.stringify(listedSkills),/"(?:personaId|revision|version)":/);noHostPaths(listedSkills);
+    const listedPersonas=toolJson(await execTool(ctx,{name:'bot_persona',arguments:{action:'list'},callId:ToolCallId('trusted-persona-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(listedPersonas.personas.some((item:any)=>item.id==='default'));assert.ok(listedPersonas.personas.some((item:any)=>item.id==='sakura'&&item.current));assert.doesNotMatch(JSON.stringify(listedPersonas),/"(?:currentPersonaId|sessionId|revision)":/);noHostPaths(listedPersonas);
+    const listedSkills=toolJson(await execTool(ctx,{name:'bot_skills',arguments:{action:'list'},callId:ToolCallId('trusted-skills-list'),agent:active,signal:AbortSignal.timeout(5000)}));assert.ok(listedSkills.skills.some((item:any)=>item.name===dynamicName&&item.enabled));assert.ok(listedSkills.skills.every((item:any)=>typeof item.description==='string'&&typeof item.available==='boolean'));assert.doesNotMatch(JSON.stringify(listedSkills),/"(?:personaId|revision|version)":/);noHostPaths(listedSkills);
     const actionCountBeforeChild=actions.sessionActions().length;
     for(const call of [
       {name:'bot_session',arguments:{action:'new'}},{name:'bot_session',arguments:{action:'compact'}},{name:'bot_session',arguments:{action:'resume',sessionId:newBinding.sessionId}},
@@ -549,9 +560,9 @@ export async function apply(ctx:Context){
       {name:'bot_model',arguments:{action:'set',provider:'bot-fixture',model:'first'}},{name:'bot_model',arguments:{action:'reset'}},
       {name:'bot_image_control',arguments:{action:'set',protocol:'comfyui'}},{name:'bot_image_control',arguments:{action:'reset'}},
       {name:'bot_schedule',arguments:{action:'create',prompt:'child must not schedule',delayMs:1000}},{name:'bot_proactive',arguments:{action:'on'}},
-    ]){const denied=await ctx.tools.execute({...call,callId:ToolCallId('child-mutation-'+call.name+'-'+call.arguments.action),agent:modelFrozenChild.agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true,JSON.stringify(call));assert.match(JSON.stringify(denied),/MAIN_AGENT_REQUIRED/,'child mutation must be rejected by the main-agent gate, not by missing inbox state');}
+    ]){const denied=await execTool(ctx,{...call,callId:ToolCallId('child-mutation-'+call.name+'-'+call.arguments.action),agent:modelFrozenChild.agent,signal:AbortSignal.timeout(5000)});assert.equal(denied.isError,true,JSON.stringify(call));assert.match(JSON.stringify(denied),/MAIN_AGENT_REQUIRED/,'child mutation must be rejected by the main-agent gate, not by missing inbox state');}
     assert.equal(actions.sessionActions().length,actionCountBeforeChild,'rejected child mutations must not create queued work');
-    for(const call of [{name:'bot_session',arguments:{action:'status'}},{name:'bot_session',arguments:{action:'list'}},{name:'bot_model',arguments:{action:'list'}},{name:'bot_image_control',arguments:{action:'list'}},{name:'bot_persona',arguments:{action:'list'}},{name:'bot_skills',arguments:{action:'list'}}]){const result=toolJson(await ctx.tools.execute({...call,callId:ToolCallId('child-query-'+call.name+'-'+call.arguments.action),agent:modelFrozenChild.agent,signal:AbortSignal.timeout(5000)}));assert.equal(result.action,call.arguments.action);noHostPaths(result);}
+    for(const call of [{name:'bot_session',arguments:{action:'status'}},{name:'bot_session',arguments:{action:'list'}},{name:'bot_model',arguments:{action:'list'}},{name:'bot_image_control',arguments:{action:'list'}},{name:'bot_persona',arguments:{action:'list'}},{name:'bot_skills',arguments:{action:'list'}}]){const result=toolJson(await execTool(ctx,{...call,callId:ToolCallId('child-query-'+call.name+'-'+call.arguments.action),agent:modelFrozenChild.agent,signal:AbortSignal.timeout(5000)}));assert.equal(result.action,call.arguments.action);noHostPaths(result);}
     const requestedModel={provider:'bot-fixture-history',model:'first'};
     const switchInput=msg('natural-model-switch','用 default 人格和 bot-fixture-history 的 first 模型回答：你叫什么？');
     const beforeSwitch=active.session.snapshotEvents().length,beforeModelSwitch=requests.length,beforeNewProvider=inHistoryRequests.length;
@@ -580,7 +591,7 @@ export async function apply(ctx:Context){
     const imageControlSnapshot=()=>freezeTurn(runtime.effectiveConfig(sessions.binding(imageControlScope)),bots.bot('fixture'),imageControlScope,[],undefined,'zh',controlImageSettings);
     const imageControlMessage=(id:string,text:string)=>({...msg(id,text),scope:imageControlScope});
     const readImageContract=async(callId:string)=>{
-      const result=await ctx.tools.execute({name:'skill',arguments:{name:'image-generation'},callId:ToolCallId(callId),agent:bridge.live.get(imageControlBinding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});
+      const result=await execTool(ctx,{name:'skill',arguments:{name:'image-generation'},callId:ToolCallId(callId),agent:bridge.live.get(imageControlBinding.sessionId)!.agent,signal:AbortSignal.timeout(5000)});
       assert.equal(result.isError,false,JSON.stringify(result));const text=result.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('\n');
       const match=/Selected image service contract: (\{.*\})\. Use only these reported capabilities/.exec(text);assert.ok(match);return JSON.parse(match[1]);
     };
@@ -614,15 +625,15 @@ export async function apply(ctx:Context){
       featureChecks.push('native image selection updates the capability contract and dispatches an edit of the quoted attachment to the selected workflow in the same turn','subsequent image requests keep the saved service');
     }finally{runtime.media.worker.run=originalWorker;await bridge.dispose(imageControlBinding.sessionId);updateSettings({media:imageMediaBefore});await rm(imageControlWorkflow,{force:true});}
     updateSettings({allowHostTools:true});await bridge.run(sessions.binding(scope),[msg('reenable-host','重新启用本机工具后继续当前会话')],AbortSignal.timeout(30000));
-    const reopenedShell=await ctx.tools.execute({name:'pwsh',arguments:{command:"Write-Output 'SHELL_AFTER_PERMISSION_REENABLE'"},callId:ToolCallId('reopened-shell'),agent:active,signal:AbortSignal.timeout(15000)});assert.equal(reopenedShell.isError,false,JSON.stringify(reopenedShell));assert.ok(JSON.stringify(reopenedShell).includes('SHELL_AFTER_PERMISSION_REENABLE'));assert.equal(ctx.permissionPresets.current(active.session),'danger-full-access');
+    const reopenedShell=await execTool(ctx,{name:'pwsh',arguments:{command:"Write-Output 'SHELL_AFTER_PERMISSION_REENABLE'"},callId:ToolCallId('reopened-shell'),agent:active,signal:AbortSignal.timeout(15000)});assert.equal(reopenedShell.isError,false,JSON.stringify(reopenedShell));assert.ok(JSON.stringify(reopenedShell).includes('SHELL_AFTER_PERMISSION_REENABLE'));assert.equal(ctx.permissionPresets.current(active.session),'danger-full-access');
     featureChecks.push('trusted bot_model schema and catalog remain available with host tools disabled','a single native turn switches persona and model provider and delivers the new provider’s reply','following native turn retains the session choices without changing the model of an existing child','ordinary users can query basic native session and skills tools but cannot change shared skills','trusted persona and skill catalogs work without host permission and never expose resource paths','child agents can query management tools but every session/persona/skills/model mutation is rejected before queuing');
     const failedPhoto={...msg('fixture-failed-photo','请根据我上传的参考照片生成一张新图片'),timestamp:Date.now()-1000};inbox.accept(failedPhoto);inbox.mark(newBinding.key,[failedPhoto.id],'failed');failures.saveFailure(`native-photo-failure:${newBinding.sessionId}`,{sessionId:newBinding.sessionId,scope:newBinding.key,state:'failed',stage:'attachments',sourceIds:[failedPhoto.id],at:Date.now()-1000,code:'ATTACHMENT_DOWNLOAD_FAILED'});
     await bridge.run(sessions.binding(scope),[msg('failed-photo-followup','为什么刚才的图片还没有生成')],AbortSignal.timeout(30000));const failureContext=JSON.stringify(requests.at(-1)!.messages);assert.ok(failureContext.includes('Host-recorded prior failure or delivery status'),'subsequent native request must receive durable host failure context');assert.ok(failureContext.includes('no new image was generated'),'failure context must not imply that an image was generated');assert.ok(failureContext.includes(failedPhoto.text),'failure context includes the actual failed user request');
     featureChecks.push('current user photo attachment admits native image pixels alongside its exact host asset reference','production PiAiAdapter passes exact encoded image bytes to a local provider callback without remote calls','existing session releases persistent terminals on permission downgrade and PowerShell works after permission reenable','later followup receives host-recorded attachment failure and explicitly knows no new image was generated');
     const groupScope={...scope,kind:'group' as const,channelId:'fixture-room'};const groupBinding=sessions.binding(groupScope);await bridge.run(groupBinding,[{...msg('group-features','群聊隔离'),scope:groupScope}],AbortSignal.timeout(30000));const groupAgent=bridge.live.get(groupBinding.sessionId)!.agent;
-    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){assert.ok(!ctx.tools.schemas(groupAgent).some(t=>t.name===name),`${name} must be hidden for groups`);const result=await ctx.tools.execute({name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('group-'+name),agent:groupAgent,signal:AbortSignal.timeout(5000)});assert.equal(result.isError,true);}
+    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){assert.ok(!ctx.tools.schemas(groupAgent).some(t=>t.name===name),`${name} must be hidden for groups`);const result=await execTool(ctx,{name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('group-'+name),agent:groupAgent,signal:AbortSignal.timeout(5000)});assert.equal(result.isError,true);}
     runtime.saveBot({...bots.bot('fixture'),trustedUsers:[]});
-    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){const result=await ctx.tools.execute({name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('revoked-feature-'+name),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(result.isError,true,`${name} must deny after trust revocation`);}
+    for(const name of ['bot_stats','bot_evolve','bot_model','bot_persona','bot_image_control']){const result=await execTool(ctx,{name,arguments:name==='bot_stats'?{range:'all'}:{action:name==='bot_evolve'?'status':'list'},callId:ToolCallId('revoked-feature-'+name),agent:active,signal:AbortSignal.timeout(5000)});assert.equal(result.isError,true,`${name} must deny after trust revocation`);}
     featureChecks.push('statistics, evolution and model management schemas hidden and execution denied for ordinary and group callers','trusted statistics returns actual native main/subagent/compaction accounting','trusted feature tools work and trust revocation denies later calls immediately');
 
     // Use the real inbox/processing route for queued writes. Only the transport is
@@ -670,7 +681,7 @@ export async function apply(ctx:Context){
     const singleRoot=bridge.live.get(singleDelete.binding.sessionId)!.agent;
     const singleAsset=await runtime.assets.save(singleDelete.binding.key,{kind:'file',name:'deleted-attachment.txt',mime:'text/plain'},Buffer.from('DELETED_ATTACHMENT'));
     const singleExport=await bridge.exportSessionHistory(singleDelete.binding.sessionId);
-    const ownedChild=await singleRoot.ctx.agents.create({sessionId:('delete-child-'+singleRoot.id) as any,parentAgent:singleRoot,meta:{cwd:ctx.workingDirectory.get(singleRoot.session),parentSession:singleRoot.id,origin:'subagent'},agentOptions:{provider:'bot-fixture',model:'first'}});
+    const ownedChild=await singleRoot.ctx.agents.create({sessionId:('delete-child-'+singleRoot.id) as any,meta:{cwd:ctx.workingDirectory.get(singleRoot.session),parentSession:singleRoot.id,origin:'subagent'},agentOptions:{provider:'bot-fixture',model:'first'}});
     await ctx.sessions.flush(ownedChild.agent.session);
     const retainedFork=await ctx.agents.create({sessionId:('retained-fork-'+singleRoot.id) as any,meta:{cwd:customRoot,parentSession:singleRoot.id},agentOptions:{provider:'bot-fixture',model:'first'}});
     await ctx.sessions.flush(retainedFork.agent.session);await retainedFork.dispose();
@@ -705,7 +716,7 @@ export async function apply(ctx:Context){
     try{
       foreignAgent.followup({id:MessageId('foreign-running-input'),role:'user',source:{kind:'user'},content:[{type:'text',text:'FOREIGN_RUNNING_SESSION'}]});
       await foreignStarted;
-      managed=await ctx.subagents.startActivation({provider:'spawn',label:'delete-managed-child',request:{parent:foreignAgent,prompt:[{type:'text',text:'MANAGED_RUNNING_CHILD'}],agentOptions:{provider:'bot-fixture-deleting',model:'first'}},signal:AbortSignal.timeout(30000),delivery:'caller'});
+      managed=await ctx.subagents.startActivation({provider:'spawn',label:'delete-managed-child',parent:foreignAgent,prompt:[{type:'text',text:'MANAGED_RUNNING_CHILD'}],agentOptions:{provider:'bot-fixture-deleting',model:'first'},signal:AbortSignal.timeout(30000),delivery:'caller'});
       void managed.result.catch(()=>{});
       await managedStarted;
       assert.equal((await runtime.deleteSession(foreignDelete.binding.sessionId)).current,true);

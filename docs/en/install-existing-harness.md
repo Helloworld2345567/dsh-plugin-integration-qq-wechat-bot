@@ -25,7 +25,7 @@ Media workers use `python` by default. For another interpreter, set `BOT_PYTHON`
 python -m pip install -r requirements-voice-generation.txt
 ```
 
-Confirm **Bot panel** appears in Harness settings, then follow [first setup and verification](getting-started.md) to create a persona, authorize a channel and test text. If the panel is absent, check that the target profile loads `dsh-plugin-integration-qq-wechat-bot` and Harness is `0.2.1-rc.5`.
+Confirm **Bot panel** appears in Harness settings, then follow [first setup and verification](getting-started.md) to create a persona, authorize a channel and test text. If the panel is absent, check that the target profile loads `dsh-plugin-integration-qq-wechat-bot` and Harness is `0.2.2-rc.5`.
 
 ## Update, rollback and removal
 

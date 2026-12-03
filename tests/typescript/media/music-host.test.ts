@@ -16,7 +16,8 @@ import {runJsonProcess} from '../../../src/harness/json-process.js';
 import {ServiceContractError} from '../../../src/core/service-errors.js';
 import {seedAppliedConfig} from '../../fixtures/sqlite-fixtures.js';
 import {Context} from '@deepseek-ai/cordis';
-import {defineTool,ToolRuntime} from '@deepseek-ai/dsh-tools';
+import {defineTool,ToolRuntime,type ResolvedToolSet} from '@deepseek-ai/dsh-tools';
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native';
 import {ToolCallId} from '@deepseek-ai/dsh-llm';
 import {skillToolManifests} from '../../../src/core/skill-operations.js';
 
@@ -74,14 +75,18 @@ test('music download accepts the selector returned by search without renaming it
 });
 test('native tool execution accepts a historical number selector and reuses canonical download retries',async t=>{
   const f=await fixture(t),ctx=new Context();t.after(()=>ctx.fiber.dispose());
-  ctx.provide('systemPrompt',{tools:()=>()=>{}});new ToolRuntime(ctx,{mode:'native'});
+  ctx.provide('systemPrompt',{tools:()=>()=>{}});new ToolRuntime(ctx);await ctx.plugin(NativeToolExecutor);
   const manifest=skillToolManifests.find(item=>item.tool.name==='bot_music')!;
   assert.equal(manifest.tool.parameters.number,undefined);
   ctx.tools.register(defineTool({...manifest.tool,output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async args=>f.call(args)}));
   let sequence=0;
   const call=async(args:Record<string,unknown>)=>{
-    const result=await ctx.tools.execute({name:'bot_music',arguments:JSON.parse(JSON.stringify(args)),callId:ToolCallId(`music-selector-${++sequence}`),signal:new AbortController().signal});
-    assert.equal(result.isError,false,JSON.stringify(result));return JSON.parse(result.value as string);
+    const callId=ToolCallId(`music-selector-${++sequence}`);
+    // Direct execution predates step-time activation; admit every visible definition.
+    const toolSet:ResolvedToolSet={dispose:()=>{},view:scope=>new Map(ctx.tools.definitions(scope).map(definition=>[definition.name,definition]))};
+    const batch=await ctx.tools.execute({calls:[{type:'tool-call',id:callId,name:'bot_music',arguments:JSON.stringify(args)}],signal:new AbortController().signal,toolSet});
+    const settled=batch.results.find(result=>result.callId===callId)?.result;assert.ok(settled,'the music tool batch must settle its call');
+    assert.equal(settled.isError,false,JSON.stringify(settled));return JSON.parse(settled.value as string);
   };
   const search=await call({action:'search',song:'晴天'}),candidate=search.candidates[1].candidate;
   const result=await call({action:'download',candidateSet:search.candidateSet,number:candidate});

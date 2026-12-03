@@ -25,7 +25,7 @@ dsh --profile $profileName --no-open
 python -m pip install -r requirements-voice-generation.txt
 ```
 
-打开 Harness 设置，确认“机器人面板”出现，然后按[首次配置与验证](getting-started.md)创建人格、授权渠道并测试文本。面板缺失时，检查目标 profile 是否加载 `dsh-plugin-integration-qq-wechat-bot`，以及 Harness 是否为 `0.2.1-rc.5`。
+打开 Harness 设置，确认“机器人面板”出现，然后按[首次配置与验证](getting-started.md)创建人格、授权渠道并测试文本。面板缺失时，检查目标 profile 是否加载 `dsh-plugin-integration-qq-wechat-bot`，以及 Harness 是否为 `0.2.2-rc.5`。
 
 ## 更新、回滚与移除
 

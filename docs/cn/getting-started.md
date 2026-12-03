@@ -6,7 +6,7 @@
 
 Windows 10/11 使用 PowerShell 7，并准备：
 
-- Node.js 24+、Python 3.12 或 3.13、DeepSeek Harness `0.2.1-rc.5`；
+- Node.js 24+、Python 3.12 或 3.13、DeepSeek Harness `0.2.2-rc.5`；
 - 音视频工具 `ffmpeg`、`ffprobe`；
 - 可访问的 npm registry，以及用于 QQ/微信授权的账号。
 

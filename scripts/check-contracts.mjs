@@ -18,11 +18,11 @@ for (const [chinese, english] of [['docs/cn/CONTRIBUTING.md', 'docs/en/CONTRIBUT
   if (documented(chinese) !== documented(english)) failures.push(`${english}: npm command contract differs from ${chinese}`);
 }
 if (packageJson.engines?.node !== '>=24.0.0') failures.push('package Node engine is not Node 24+');
-if (packageJson.engines?.dsh !== '0.2.1-rc.5') failures.push('package Harness engine changed');
+if (packageJson.engines?.dsh !== '0.2.2-rc.5') failures.push('package Harness engine changed');
 for (const variable of ['BOT_TEST_PYTHON', 'BOT_TEST_TMP', 'BOT_TEST_WEB_TOOLS_SOURCE', 'NATIVE_TEST_RESULT', 'LIFECYCLE_NATIVE_FOLDER']) for (const file of ['docs/cn/testing.md', 'docs/en/testing.md']) if (!text[file].includes(variable)) failures.push(`${file}: testing variable not classified: ${variable}`);
 if (!/(?:不得|不)发送平台消息/.test(text['docs/cn/testing.md'])) failures.push('testing boundary must forbid real platform messages');
 if (!/do not send platform messages/i.test(text['docs/en/testing.md'])) failures.push('English testing boundary must forbid real platform messages');
-for (const file of documentation) if (!text[file].includes('0.2.1-rc.5') || !/3\.12/.test(text[file]) || !/3\.13/.test(text[file])) failures.push(`${file}: supported runtime versions missing`);
+for (const file of documentation) if (!text[file].includes('0.2.2-rc.5') || !/3\.12/.test(text[file]) || !/3\.13/.test(text[file])) failures.push(`${file}: supported runtime versions missing`);
 for (const file of ['scripts/test-typescript.mjs', 'scripts/test-native.mjs', 'scripts/test-lifecycle-native.mjs', 'scripts/test-install-smoke.mjs']) {
   if (text[file].includes('{...process.env}') || text[file].includes('{ ...process.env }')) failures.push(`${file}: copies the complete host environment`);
   if (!text[file].includes('safeSubprocessEnv')) failures.push(`${file}: does not use the test environment allowlist`);

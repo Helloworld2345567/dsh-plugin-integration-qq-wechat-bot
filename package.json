@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-integration-qq-wechat-bot",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "Native DeepSeek Harness QQ and WeChat bots with hot-switchable personas and media tools",
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,7 @@
   },
   "engines": {
     "node": ">=24.0.0",
-    "dsh": "0.2.1-rc.5"
+    "dsh": "0.2.2-rc.5"
   },
   "exports": {
     ".": "./dist/index.js",
@@ -150,7 +150,7 @@
     "test:install-smoke": "node scripts/test-install-smoke.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.1-rc.5",
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
     "json-bigint": "^1.0.0",
     "qrcode": "^1.5.4",
     "silk-wasm": "^3.7.1",
@@ -159,18 +159,18 @@
     "zod": "^4.1.12"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5",
-    "@deepseek-ai/dsh-agent": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-credentials": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-session": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-scope": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-settings": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-working-directory": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-commands": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-skill": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-terminal": "0.2.1-rc.5"
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-settings": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-working-directory": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-commands": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-skill": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-terminal": "0.2.2-rc.5"
   },
   "devDependencies": {
     "@types/json-bigint": "^1.0.4",

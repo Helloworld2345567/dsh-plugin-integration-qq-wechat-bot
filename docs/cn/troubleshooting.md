@@ -6,7 +6,7 @@
 
 ## 1. 插件未出现在 Harness 设置中
 
-确认 Harness 为 `0.2.1-rc.5`，正在使用安装时的 profile，主 bundle 未禁用。按[已有 Harness 安装](install-existing-harness.md)重新安装并重启；独立产品使用[产品安装器](deploy-product-profile.md)。构建或发布门禁失败时先修复失败阶段，不手工修改 profile manifest。
+确认 Harness 为 `0.2.2-rc.5`，正在使用安装时的 profile，主 bundle 未禁用。按[已有 Harness 安装](install-existing-harness.md)重新安装并重启；独立产品使用[产品安装器](deploy-product-profile.md)。构建或发布门禁失败时先修复失败阶段，不手工修改 profile manifest。
 
 ## 2. Host row inactive 或 profile 未激活
 

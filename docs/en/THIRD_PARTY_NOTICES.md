@@ -8,7 +8,7 @@ This document states only sources and boundaries verifiable from the current che
 
 | Project | Upstream repository/source | Tag or commit | Original license | Project path/use | Modified? |
 | --- | --- | --- | --- | --- | --- |
-| DeepSeek Harness | <https://github.com/deepseek-ai/deepseek-harness> | npm `0.2.1-rc.5`; upstream source commit unconfirmed in this checkout | MIT | npm runtime `@deepseek-ai/dsh` and its peer/transitive packages | No; integration uses public plugin contracts |
+| DeepSeek Harness | <https://github.com/deepseek-ai/deepseek-harness> | npm `0.2.2-rc.5`; upstream source commit unconfirmed in this checkout | MIT | npm runtime `@deepseek-ai/dsh` and its peer/transitive packages | No; integration uses public plugin contracts |
 | Cordis | Dependencies of the same Harness distribution | npm `~4.0.5`; upstream source commit unconfirmed | MIT (dependency metadata) | Harness peer/runtime closure | No |
 | `json-bigint` | <https://www.npmjs.com/package/json-bigint> | npm `1.0.0` (lockfile) | MIT | Runtime JSON numeric handling | No |
 | `qrcode` | <https://www.npmjs.com/package/qrcode> | npm `1.5.4` (lockfile) | MIT | Runtime QR codes | No |

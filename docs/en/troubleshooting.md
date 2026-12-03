@@ -6,7 +6,7 @@ Identify the installation mode, versions and failing stage before choosing a rem
 
 ## 1. Plugin absent from Harness settings
 
-Confirm Harness `0.2.1-rc.5`, the profile used during installation and an enabled main bundle. Reinstall through the [existing-Harness guide](install-existing-harness.md) and restart; standalone products use the [product installer](deploy-product-profile.md). Resolve build/release-gate failures first instead of editing profile manifests manually.
+Confirm Harness `0.2.2-rc.5`, the profile used during installation and an enabled main bundle. Reinstall through the [existing-Harness guide](install-existing-harness.md) and restart; standalone products use the [product installer](deploy-product-profile.md). Resolve build/release-gate failures first instead of editing profile manifests manually.
 
 ## 2. Inactive Host row or profile
 

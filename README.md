@@ -16,7 +16,7 @@
 
 ## 安装与上手
 
-需要 Node.js 24+、Python 3.12/3.13、DeepSeek Harness `0.2.1-rc.5`；音视频处理需要 `ffmpeg` 和 `ffprobe`。Windows 使用 PowerShell 7。
+需要 Node.js 24+、Python 3.12/3.13、DeepSeek Harness `0.2.2-rc.5`；音视频处理需要 `ffmpeg` 和 `ffprobe`。Windows 使用 PowerShell 7。
 
 先阅读[快速开始](docs/cn/getting-started.md)，选择一种安装方式：
 

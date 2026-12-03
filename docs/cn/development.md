@@ -8,7 +8,7 @@
 
 ## 初始化
 
-准备 Node.js 24+、Python 3.12 或 3.13、`ffmpeg` 和 `ffprobe`。Harness 固定为 `0.2.1-rc.5`，由 npm 安装；Windows 使用 PowerShell 7。基础开发不需要平台凭据、CUDA、模型权重或外部媒体服务。
+准备 Node.js 24+、Python 3.12 或 3.13、`ffmpeg` 和 `ffprobe`。Harness 固定为 `0.2.2-rc.5`，由 npm 安装；Windows 使用 PowerShell 7。基础开发不需要平台凭据、CUDA、模型权重或外部媒体服务。
 
 在仓库根目录执行：
 

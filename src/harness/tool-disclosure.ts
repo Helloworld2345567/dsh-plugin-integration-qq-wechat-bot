@@ -1,8 +1,10 @@
 import type {ToolSchema} from '@deepseek-ai/dsh-llm';
-import type {AssembledSection,PromptAssembly} from '@deepseek-ai/dsh-system-prompt';
+import type {AssembledSection,PromptPresentation} from '@deepseek-ai/dsh-system-prompt';
 
 export const TOOL_LOADER='bot_tools';
 const alwaysVisible=new Set([TOOL_LOADER,'structured_output']);
+/** Tools the model sees without loading them through {@link TOOL_LOADER}. */
+export function isAlwaysVisible(name:string):boolean {return alwaysVisible.has(name);}
 const summaries:Readonly<Record<string,string>>={
   read:'Read local files',write:'Write local files',edit:'Edit local files',read_image:'View a local image',
   glob:'Find files by path',grep:'Search file contents',pwsh:'Run PowerShell commands',bash:'Run shell commands',
@@ -43,9 +45,8 @@ export function toolInstructions(sections:readonly AssembledSection[],names:Read
   return sections.filter(section=>sectionNames(section.name).some(name=>names.has(name))&&section.text.trim()).map(section=>section.text);
 }
 
-/** Disclosure changes model input only; the registry continues to own execution and permissions. */
-export function projectTools(assembly:PromptAssembly,loaded:ReadonlySet<string>):PromptAssembly {
-  const tools=assembly.tools.filter(tool=>alwaysVisible.has(tool.name)||loaded.has(tool.name)).map(tool=>tool.name===TOOL_LOADER?{...tool,description:toolCatalogDescription(assembly.tools)}:tool);
-  const deferred=new Set(assembly.tools.filter(tool=>!alwaysVisible.has(tool.name)).map(tool=>tool.name));
-  return {...assembly,tools,sections:assembly.sections.filter(section=>!sectionTools[section.name]&&!sectionNames(section.name).some(name=>deferred.has(name)))};
+/** Disclosure changes model-visible sections; tool admission itself is a registration condition. */
+export function projectPresentation(presentation:PromptPresentation,deferred:ReadonlySet<string>):PromptPresentation {
+  const hidden=(section:AssembledSection):boolean=>sectionTools[section.name]!==undefined||sectionNames(section.name).some(name=>deferred.has(name));
+  return {...presentation,sections:presentation.sections.filter(section=>!hidden(section))};
 }

@@ -1,37 +1,19 @@
 import type {Context} from '@deepseek-ai/cordis';
-import type {ModelSelectionRef} from '@deepseek-ai/dsh-agent';
-import {createDeveloperMessage,createUserMessage} from '@deepseek-ai/dsh-llm';
 
-/** Bind each request to the model selected when its prompt was assembled. */
-export function installBotModelSelection(ctx:Context,selection:ModelSelectionRef):()=>void {
-  const registerNotice=()=>ctx.on('agent/pre-step',async({signal},next)=>{
+const HOST_NOTICE_SOURCES=new Set(['time-context','model-selection','working-directory']);
+const RECENT_ATTACHMENTS_PREFIX='Recent attachments in this session (newest first; select according to the user request and use tools to read actual content): ';
+
+/** Keep channel prompts free of host-injected runtime notices and redundant attachment preambles. */
+export function installBotPromptFilters(ctx:Context):()=>void {
+  return ctx.on('agent/pre-step',async({signal},next)=>{
     const result=await next();if(result.kind==='reject'||signal.aborted)return result;
-    return {...result,messages:result.messages.filter(message=>!['time-context','model-selection','working-directory'].includes(message.source?.kind??''))};
+    const messages=result.messages.flatMap(message=>{
+      const source=message.source,content=message.content,last=content.at(-1);
+      // Host model selection is bound per Agent through the native model service.
+      if(source!==undefined&&HOST_NOTICE_SOURCES.has(source.kind))return [];
+      if(source?.kind==='user'&&content.length>1&&last?.type==='text'&&last.text.startsWith(RECENT_ATTACHMENTS_PREFIX))return [{...message,content:content.slice(0,-1)}];
+      return [message];
+    });
+    return {...result,messages};
   },{prepend:true});
-  let notice=registerNotice();
-  const assembly=ctx.on('system-prompt/assemble',async(_assembly,_context,next)=>{
-    const selected=selection.current,result=await next();selection.assembled=selected;
-    // Web model selection can install its notice lazily, after the bot was initialized.
-    notice();notice=registerNotice();
-    return selected?{...result,variables:{...result.variables,provider:selected.provider,model:selected.model}}:result;
-  },{prepend:true});
-  const request=ctx.on('agent/request',async({agent,turn,step},next)=>{
-    const result=await next(),selected=selection.assembled;
-    // Replace known host additions at the real step position. Source events
-    // stay intact; the active surface makes this idempotent after resumes.
-    for(const seq of [...agent.session.surface.nodes]){
-      const event=agent.session.eventAt(seq);if(event?.type!=='user/message')continue;
-      const source=event.data.source,content=event.data.content,last=content.at(-1);
-      const intent={surfaceOp:{op:'replace' as const,startSeq:seq,endSeq:seq},sourceEventSeqs:[seq]};
-      if(['time-context','model-selection','working-directory'].includes(source.kind)){
-        agent.session.append('developer/message',{turn,step,message:createDeveloperMessage({source,content:[]})},intent);
-      }else if(source.kind==='user'&&content.length>1&&last?.type==='text'&&last.text.startsWith('Recent attachments in this session (newest first; select according to the user request and use tools to read actual content): ')){
-        agent.session.append('user/message',createUserMessage({source,content:content.slice(0,-1)}),intent);
-      }
-    }
-    if(!selected)return result;
-    const {reasoningEffort:_inherited,...config}=result;
-    return {...config,provider:selected.provider,model:selected.model,...selected.reasoningEffort===undefined?{}:{reasoningEffort:selected.reasoningEffort}};
-  },{prepend:true});
-  return()=>{assembly();request();notice();};
 }

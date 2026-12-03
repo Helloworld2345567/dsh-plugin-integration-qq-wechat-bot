@@ -3,7 +3,7 @@ import {SystemMessageError} from '../i18n/system.js';
 import {skillToolManifests, resolveSkillOperation} from '../core/skill-operations.js';
 import {mediaOperationRegistry,type MediaOperationRegistry} from '../core/media-operation-registry.js';
 import type { Context } from '@deepseek-ai/cordis';
-import { type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent';
+import { type Agent, type ModelSelection, installModelSelection } from '@deepseek-ai/dsh-agent';
 import { MessageId, ToolCallId, ReasoningEffortId, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { scopeParentOf } from '@deepseek-ai/dsh-scope';
@@ -45,17 +45,17 @@ import {PromptAssembler} from './prompt-assembler.js';
 import {StatsEventAdapter} from './stats-event-adapter.js';
 import {ToolRegistrar} from './tool-registrar.js';
 import {buildChatPrompt,CHAT_PROMPT_SECTIONS,CHAT_PROMPT_CONTEXTS,CHAT_SUPPRESSED_SECTIONS,CHAT_SUPPRESSED_CONTEXTS} from './chat-prompt.js';
-import {TOOL_LOADER,loadTools,projectTools,toolInstructions} from './tool-disclosure.js';
+import {TOOL_LOADER,loadTools,isAlwaysVisible,projectPresentation,toolCatalogDescription,toolInstructions} from './tool-disclosure.js';
 import {CapabilityRegistry} from '../core/capability-registry.js';
 import {deleteNativeSessions} from './session-deletion.js';
 import {SessionHandles} from './session-handles.js';
-import {installBotModelSelection} from './model-selection.js';
+import {installBotPromptFilters} from './model-selection.js';
 
 import {executeSingingTool} from './singing-tool.js';
 import {executeMusicTool} from './music-tool.js';
 import type {SingingTurn} from '../core/singing-state.js';
 
-export interface LiveSession { agent:Agent; binding:SessionBinding; snapshot:TurnSnapshot; skills:Readonly<Record<string,FrozenSkill>>; sources:string[]; referenceImageIds?:ReadonlySet<string>; assets:Output[]; explicitAssets?:Set<string>; images:Map<string,{failed:number;active:number}>; voice:{attempted:boolean}; singing:SingingTurn; cwd:string; shellDirectory?:string; selection:ModelSelectionRef; refreshPrompt?:boolean; restrictions?:()=>void; invalidator?:()=>void; refreshTools?:()=>void; loadedTools:Set<string>; toolSections:AssembledSection[]; policyError?:Error }
+export interface LiveSession { agent:Agent; binding:SessionBinding; snapshot:TurnSnapshot; skills:Readonly<Record<string,FrozenSkill>>; sources:string[]; referenceImageIds?:ReadonlySet<string>; assets:Output[]; explicitAssets?:Set<string>; images:Map<string,{failed:number;active:number}>; voice:{attempted:boolean}; singing:SingingTurn; cwd:string; shellDirectory?:string; refreshPrompt?:boolean; restrictions?:()=>void; invalidator?:()=>void; refreshTools?:()=>void; loadedTools:Set<string>; toolSections:AssembledSection[]; policyError?:Error }
 export interface HarnessExtensions {skills?:DynamicSkills;stats?:StatsService;management?:BotManagement;model?:(binding:SessionBinding,snapshot:TurnSnapshot,args:BotModelArguments,signal:AbortSignal)=>Promise<unknown>;voice?:(binding:SessionBinding,snapshot:TurnSnapshot,args:BotVoiceArguments,signal:AbortSignal)=>Promise<unknown>;image?:(binding:SessionBinding,snapshot:TurnSnapshot,args:BotImageArguments,signal:AbortSignal)=>Promise<BotImageResult>;evolve?:(binding:SessionBinding,snapshot:TurnSnapshot,args:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>}
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -118,7 +118,11 @@ export class NativeHarness implements HarnessPort {
     const marker='BOT_CWD_'+randomUUID().replaceAll('-','');
     const quoted=live.cwd.replaceAll("'",process.platform==='win32'?"''":"'\\''");
     const command=process.platform==='win32'?`Set-Location -LiteralPath '${quoted}' -ErrorAction Stop; $env:PYTHONDONTWRITEBYTECODE = '1'; Write-Output '${marker}'`:`cd -- '${quoted}' && export PYTHONDONTWRITEBYTECODE=1 && printf '%s\\n' '${marker}'`;
-    const execute=()=>ctx.tools.execute({name:shell,arguments:{command},callId:ToolCallId(randomUUID()),agent,signal:AbortSignal.timeout(15000)});
+    const execute=async()=>{
+      const batch=await ctx.tools.execute({calls:[{type:'tool-call',id:ToolCallId(randomUUID()),name:shell,arguments:JSON.stringify({command})}],agent,signal:AbortSignal.timeout(15000)});
+      const result=batch.results[0]?.result;if(!result)throw new Error('WORKING_DIRECTORY_SHELL_SYNC_FAILED');
+      return result;
+    };
     let result=await execute();
     // The native persistent shell clears its cached id after NO_SESSION. Retry only
     // this safe initialization and only an exact terminal that we already closed.
@@ -168,14 +172,16 @@ export class NativeHarness implements HarnessPort {
       const binding=this.sessionBinding(agent.id);
       if(binding){await this.initializeAgent(agent,binding);return undefined;}
       if(this.scoped.has(agent))return undefined;
-      const parent=ctx.agents.list().find(owner=>this.scoped.has(owner)&&ctx.agents.isOwnedBy(agent.id,owner));if(!parent)return undefined;
-      const original=this.scoped.get(parent)!;const child={...original,agent,snapshot:original.snapshot,sources:[...original.sources],loadedTools:new Set<string>(),toolSections:[],shellDirectory:undefined,selection:{current:this.selection(original.snapshot.config as BotConfig),assembled:undefined}};
+      const parent=this.ownerOf(agent);if(!parent)return undefined;
+      const original=this.scoped.get(parent)!;const child={...original,agent,snapshot:original.snapshot,sources:[...original.sources],loadedTools:new Set<string>(),toolSections:[],shellDirectory:undefined};
       this.scoped.set(agent,child);
       repos.statsSessions.saveOwnedStart(agent.id,Number(agent.session.firstLiveSeq));
       this.statsAdapter.observe(agent.id,child.binding.scope.botId,child.binding.sessionId,'subagent');
       await agent.ctx.inject(['tools','skills','systemPrompt','permissionPresets','llm'],async childCtx=>{
         if(!scopeParentOf(agent))await ctx.agentPresets.mount(childCtx,'bot-unified-chat');
-        installBotModelSelection(childCtx,child.selection);
+        this.selectModel(agent,child.snapshot.config as BotConfig);
+        installModelSelection(childCtx);
+        installBotPromptFilters(childCtx);
         const inherited=childCtx.tools.schemas(agent).map(t=>t.name).filter(n=>!BUSINESS_TOOLS.has(n)&&n!=='run_code');
         const bot=repos.bots.bot(child.binding.scope.botId);childCtx.tools.restrict({allow:inherited.filter(n=>permitted(n,child.snapshot.config as BotConfig,bot,child.binding.scope))});
         await this.ctx.workingDirectory.set(agent,child.cwd);
@@ -242,7 +248,7 @@ export class NativeHarness implements HarnessPort {
     const model=updated.config.model,previous=before.config.model;
     if(model?.provider!==previous?.provider||model?.model!==previous?.model||model?.reasoningEffort!==previous?.reasoningEffort
       ||updated.personaId!==before.personaId||updated.personaRevision!==before.personaRevision){
-      live.selection.current=this.selection(updated.config as BotConfig);
+      this.selectModel(live.agent,updated.config as BotConfig);
       live.refreshPrompt=true;
     }
   }
@@ -253,7 +259,18 @@ export class NativeHarness implements HarnessPort {
     const models=await this.ctx.llm.listModels(config.model.provider);if(!models.some(m=>m.id===config.model!.model))throw new Error('UNKNOWN_MODEL');
     if(config.model.reasoningEffort){const model=await this.ctx.llm.resolveModelInfo(config.model.provider,config.model.model);if(!model.reasoning?.efforts.some(e=>e.id===config.model!.reasoningEffort))throw new Error('UNKNOWN_REASONING_EFFORT');}
   }
-  private selection(config:BotConfig):ModelSelectionRef['current'] {return config.model?{provider:config.model.provider,model:config.model.model,reasoningEffort:config.model.reasoningEffort?ReasoningEffortId(config.model.reasoningEffort):undefined}:undefined;}
+  private selection(config:BotConfig):ModelSelection|undefined {return config.model?{provider:config.model.provider,model:config.model.model,reasoningEffort:config.model.reasoningEffort?ReasoningEffortId(config.model.reasoningEffort):undefined}:undefined;}
+  /** Record the configured route only when it differs, so unchanged turns append no event. */
+  private selectModel(agent:Agent,config:BotConfig):void {const selection=this.selection(config);if(selection)agent.model.select(selection);}
+  /** The nearest scoped ancestor of a child agent, following durable session lineage. */
+  private ownerOf(agent:Agent):Agent|undefined {
+    let parent=agent.session.header.parentSession;
+    while(parent){
+      const candidate=this.ctx.agents.get(parent);if(candidate&&this.scoped.has(candidate))return candidate;
+      parent=candidate?.session.header.parentSession;
+    }
+    return undefined;
+  }
   private sessionBinding(id:string):SessionBinding|undefined {
     const record=this.repos.sessions.findSession(id);if(!record)return;
     const current=this.repos.sessions.findBinding(record.scopeKey);if(current?.sessionId===id)return current;
@@ -291,15 +308,16 @@ export class NativeHarness implements HarnessPort {
   private async configureAgent(agent:Agent,binding:SessionBinding):Promise<LiveSession>{
     const bot=this.repos.bots.bot(binding.scope.botId);const initialSnapshot=this.runOptions.get(binding.sessionId)?.snapshot;const config=initialSnapshot?.config??this.repos.personas.effectiveConfig(binding);if(!config.model)throw new SystemMessageError('modelRequired');
     const live={} as LiveSession;
-    live.agent=agent;live.binding=binding;live.sources=[];live.loadedTools=new Set<string>();live.toolSections=[];live.assets=[];live.images=new Map();live.voice={attempted:false};live.singing={attempted:false};live.snapshot=initialSnapshot??freezeTurn(config as BotConfig,bot,binding.scope,[],undefined,this.systemLocale(),this.media.imageSettings());live.skills=this.skillFiles.snapshot(config);live.selection={current:this.selection(config),assembled:undefined};
+    live.agent=agent;live.binding=binding;live.sources=[];live.loadedTools=new Set<string>();live.toolSections=[];live.assets=[];live.images=new Map();live.voice={attempted:false};live.singing={attempted:false};live.snapshot=initialSnapshot??freezeTurn(config as BotConfig,bot,binding.scope,[],undefined,this.systemLocale(),this.media.imageSettings());live.skills=this.skillFiles.snapshot(config);
     this.statsAdapter.observe(binding.sessionId,binding.scope.botId,binding.sessionId,'agent');
     const cwd=await this.prepareSessionDirectory(binding);live.cwd=cwd;
     const contribution=agent.ctx.inject(['skills','tools','systemPrompt','permissionPresets','llm'],async agentCtx=>{
       await this.ctx.agentPresets.mount(agentCtx,'bot-unified-chat');
       await this.ctx.workingDirectory.set(agent,cwd);
       this.scoped.set(agent,live);
-      const selection=new Proxy(live.selection,{get:(_target,key)=>Reflect.get(this.turn(live,this.ctx.agents.currentInitiator()).selection,key),set:(_target,key,value)=>Reflect.set(this.turn(live,this.ctx.agents.currentInitiator()).selection,key,value)});
-      installBotModelSelection(agentCtx,selection);
+      this.selectModel(agent,config);
+      installModelSelection(agentCtx);
+      installBotPromptFilters(agentCtx);
       const inheritedNames=agentCtx.tools.schemas(agent).map(t=>t.name).filter(name=>!BUSINESS_TOOLS.has(name)&&name!=='run_code');
       const updateVisibility=()=>{
         live.restrictions?.();const currentBot=this.repos.bots.bot(binding.scope.botId);const allowed=inheritedNames.filter(name=>permitted(name,live.snapshot.config as BotConfig,currentBot,binding.scope));live.restrictions=agentCtx.tools.restrict({allow:allowed});
@@ -331,7 +349,7 @@ export class NativeHarness implements HarnessPort {
         if(event.type==='turn/end'){progressTools.clear();run?.onEnd?.();}
         if(event.type==='turn/start'){
           try{
-          live.policyError=undefined;const currentBot=this.repos.bots.bot(binding.scope.botId);live.snapshot=run?.snapshot??freezeTurn(this.current(live),currentBot,binding.scope,live.sources,undefined,this.systemLocale(),this.media.imageSettings());live.skills=this.skillFiles.snapshot(live.snapshot.config as BotConfig);live.selection.current=this.selection(live.snapshot.config as BotConfig);live.assets=[];live.explicitAssets=new Set();live.images=new Map();live.voice={attempted:false};live.singing={attempted:false};
+          live.policyError=undefined;const currentBot=this.repos.bots.bot(binding.scope.botId);live.snapshot=run?.snapshot??freezeTurn(this.current(live),currentBot,binding.scope,live.sources,undefined,this.systemLocale(),this.media.imageSettings());live.skills=this.skillFiles.snapshot(live.snapshot.config as BotConfig);live.assets=[];live.explicitAssets=new Set();live.images=new Map();live.voice={attempted:false};live.singing={attempted:false};
           this.repos.telemetry.snapshots.saveTurnSnapshot(binding.sessionId,live.snapshot);updateVisibility();live.refreshTools?.();live.invalidator?.();
           }catch(error){live.policyError=error instanceof Error?error:new Error('POLICY_FAILED');this.repos.telemetry.failures.saveFailure(`policy:${binding.sessionId}`,{code:live.policyError.message});}
         }
@@ -389,11 +407,11 @@ export class NativeHarness implements HarnessPort {
       if(request.agent!==agent||!owner.refreshPrompt||decision.kind!=='enter')return decision;
       owner.refreshPrompt=false;return {...decision,startsRequestSeries:true};
     });
-    ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
-      const assembly=await next();if(context.scope!==agent)return assembly;
-      owner.toolSections=assembly.sections;
-      const current=this.current(owner),bot=this.repos.bots.bot(owner.binding.scope.botId);
-      return projectTools({...assembly,tools:assembly.tools.filter(tool=>this.childResult(tool.name,owner,agent)||allowedNow(tool.name,owner.snapshot,current,bot,owner.binding.scope))},owner.loadedTools);
+    ctx.on('system-prompt/assemble',async(_presentation,context,next)=>{
+      const presentation=await next();if(context.scope!==agent)return presentation;
+      owner.toolSections=presentation.sections;
+      const deferred=new Set(ctx.tools.schemas(agent).map(tool=>tool.name).filter(name=>!isAlwaysVisible(name)));
+      return projectPresentation(presentation,deferred);
     });
   }
   private imageCapabilities(snapshot:TurnSnapshot,service:Pick<ReturnType<MediaService['imageEndpoint']>,'protocol'|'model'>=selectedImageService(snapshot.config,snapshot.imageServiceSettings??this.media.imageSettings())){
@@ -481,9 +499,14 @@ export class NativeHarness implements HarnessPort {
     const register=(tool:any):()=>void=>{
       if(!this.capabilities.has(tool.name))this.capabilities.register({name:tool.name,schema:tool.parameters,concurrency:'parallel',execute:(_args:any,context:any)=>context.invoke()});
       const wrapped={...tool,execute:(args:any,exec:any)=>this.capabilities.execute(tool.name,args,{signal:exec.signal,scopeKey:ownerLive.binding.key,agent:exec.agent,invoke:()=>tool.execute(args,exec)})};
-      return ctx.tools.register(wrapped);
+      // Deferred capabilities become visible only after bot_tools loads them for this Agent's step.
+      return ctx.tools.register(wrapped,isAlwaysVisible(tool.name)?undefined:{when:()=>ownerLive.loadedTools.has(tool.name)});
     };
-    register(defineTool({name:TOOL_LOADER,description:'Load tools needed for this turn without executing them.',parameters:{names:{type:'array',items:{type:'string'},required:true}},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async(args,exec)=>{
+    const loaderRegistrar=new ToolRegistrar<any>(tool=>register(tool));
+    const installLoader=()=>{
+      const catalog=toolCatalogDescription(this.availableTools(ctx,ownerLive,ownerLive.agent));
+      loaderRegistrar.clear('loader');
+      loaderRegistrar.add('loader',defineTool({name:TOOL_LOADER,description:catalog,parameters:{names:{type:'array',items:{type:'string'},required:true}},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async(args,exec)=>{
       const live=this.turn(ownerLive,exec.agent);
       const instructions=()=>[
         ...buildChatPrompt({personaPrompt:'',platform:live.binding.scope.platform,loadedTools:live.loadedTools,skillNames:[]}).sections.filter(section=>!['bot-persona','bot-chat'].includes(section.name)&&section.text).map(section=>section.text),
@@ -493,6 +516,7 @@ export class NativeHarness implements HarnessPort {
       const loaded=loadTools(args.names,this.availableTools(ctx,live,exec.agent),live.loadedTools);
       return JSON.stringify({loaded,instructions:instructions().filter(text=>!previous.has(text))});
     }}));
+    };
     register(defineTool({name:'skill',description:'Read the skill instructions exposed in this turn.',parameters:{name:{type:'string',required:true}},
       output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async(args,exec)=>{
         const live=this.turn(ownerLive,exec.agent),skill=live.skills[args.name];
@@ -526,7 +550,7 @@ export class NativeHarness implements HarnessPort {
       defineTool({name:'bot_evolve',description:'Manage persona, skill and plugin changes for trusted host-authorized requests. skill_write accepts a complete files JSON array; apply and restart queue activation.',parameters:{action:{type:'string',required:true,enum:['create','inspect','status','history','validate','apply','rollback','restart','persona','skill_write','reload']},goal:{type:'string'},taskId:{type:'string'},name:{type:'string'},content:{type:'string'},files:{type:'string'},expectedRevision:{type:'number'}},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async(args,exec)=>{const live=this.turn(ownerLive,exec.agent);const bot=this.repos.bots.bot(live.binding.scope.botId);if(!['inspect','status','history'].includes(args.action))this.requireMainAgent(live,exec.agent);if(!allowedNow('bot_evolve',live.snapshot,this.current(live),bot,live.binding.scope))throw new Error('TRUSTED_HOST_PERMISSION_REQUIRED');if(!this.extensions.evolve)throw new Error('EVOLUTION_UNAVAILABLE');return JSON.stringify(await this.extensions.evolve(live.binding,live.snapshot,args,exec.signal));}}),
     ];
     const managerRegistrar=new ToolRegistrar<any>(tool=>register(tool));
-    ownerLive.refreshTools=()=>{managerRegistrar.clear('management');const bot=this.repos.bots.bot(ownerLive.binding.scope.botId);for(const tool of managers){try{if(allowedNow(tool.name,ownerLive.snapshot,this.current(ownerLive),bot,ownerLive.binding.scope))managerRegistrar.add('management',tool);}catch{}}};
+    ownerLive.refreshTools=()=>{managerRegistrar.clear('management');const bot=this.repos.bots.bot(ownerLive.binding.scope.botId);for(const tool of managers){try{if(allowedNow(tool.name,ownerLive.snapshot,this.current(ownerLive),bot,ownerLive.binding.scope))managerRegistrar.add('management',tool);}catch{}}installLoader();};
     ownerLive.refreshTools();
     for(const manifest of skillToolManifests) register(defineTool({...manifest.tool,parameters:{...manifest.tool.parameters,...(manifest.tool.name==='bot_voice'?{deliver:{type:'boolean' as const},keepInputs:{type:'boolean' as const}}:{})},output:{schema:{type:'string'},render:renderMedia},execute:async(args:any,exec:any)=>{const live=this.turn(ownerLive,exec.agent);const dependencies={repos:{bindings:this.repos.sessions,music:this.repos.media.music,singing:this.repos.media.singing,personas:this.repos.personas,capabilities:this.repos.capabilities,assets:this.repos.media.assets},assets:this.assets,media:this.media,current:()=>this.current(live),bot:()=>this.repos.bots.bot(live.binding.scope.botId)};if(manifest.tool.name==='bot_sing')return registeredMediaResult(await executeSingingTool({binding:live.binding,snapshot:live.snapshot,assets:live.assets,singing:live.singing},args,exec.signal,dependencies));if(manifest.tool.name==='bot_music')return registeredMediaResult(await executeMusicTool({binding:live.binding,snapshot:live.snapshot,assets:live.assets},args,exec.signal,dependencies));if(manifest.tool.name==='bot_voice')live.voice.attempted=true;let operation=resolveSkillOperation(manifest,args);let inputs=args.inputs??[];if(manifest.tool.name==='media_analysis'){if(Object.keys(args).some(key=>!['inputs','question'].includes(key)))throw new Error('MEDIA_ANALYSIS_ARGUMENTS_INVALID');if(!Array.isArray(inputs)||!inputs.length)throw new Error('MEDIA_INPUT_REQUIRED');const kinds=inputs.map((id:string)=>this.repos.media.assets.asset(live.binding.key,id).kind);if(new Set(kinds).size!==1)throw new Error('MEDIA_INPUT_KIND_INVALID');if(kinds[0]==='image')operation='image_understand';else if(kinds[0]==='file')operation='document_read';else if(kinds[0]==='audio')operation='transcribe';else if(kinds[0]==='video')operation='video_analyze';else throw new Error('MEDIA_INPUT_KIND_INVALID');}if(manifest.tool.name==='media_download'){if(Object.keys(args).some(key=>!['url','deliver'].includes(key)))throw new Error('MEDIA_DOWNLOAD_ARGUMENTS_INVALID');if(args.deliver===undefined)args={...args,deliver:false};}return this.mediaTool(ownerLive,exec.agent,operation,inputs,args,exec.signal);}}));
     register(defineTool({name:'image_generation',description:'Generate or edit image(s) with the configured image service. For edits, pass the selected reference attachment IDs in inputs. If omitted, only a single image attached to or quoted in this turn can be inferred. Set model when the user specifies one; otherwise use the default model. Set width, height, n and output_format only when the selected service contract supports the requested option.',parameters:{prompt:{type:'string',required:true},model:{type:'string'},operation:{type:'string',enum:['generate','edit']},width:{type:'number'},height:{type:'number'},n:{type:'number'},output_format:{type:'string',enum:['png','jpg','jpeg','webp','gif','svg']},complexity:{type:'string',enum:['low','medium','high']},frame_count:{type:'number'},frame_duration_ms:{type:'number'},deliver:{type:'boolean'},inputs:{type:'array',items:{type:'string'}}},output:{schema:{type:'string'},render:renderMedia},execute:async(args,exec)=>this.mediaTool(ownerLive,exec.agent,Array.isArray(args.inputs)&&args.inputs.length?'image_edit':args.operation==='edit'?'image_edit':'image_generate',args.inputs??[],args,exec.signal)}));
@@ -585,6 +609,7 @@ export class NativeHarness implements HarnessPort {
       const live=this.turn(ownerLive,exec.agent);const authorize=()=>{if(!allowedNow('bot_read_social',live.snapshot,this.current(live),this.repos.bots.bot(live.binding.scope.botId),live.binding.scope))throw new Error('SOCIAL_READ_DISABLED');};
       return JSON.stringify(await this.media.run(live.binding.key,'social_read',live.snapshot.config as BotConfig,[],{url:args.url},exec.signal,authorize,live.snapshot));
     }}));
+    installLoader();
   }
   async formatProgress(binding:SessionBinding,snapshot:TurnSnapshot,facts:ProgressFacts,signal:AbortSignal):Promise<string>{
     signal.throwIfAborted();
@@ -667,6 +692,9 @@ export class NativeHarness implements HarnessPort {
     try{
       signal.throwIfAborted();
       if(attachmentContext.length)live.agent.inject(createUserMessage({source:{kind:'bot-attachments',form:'notice',summary:'Attachments for the accompanying user message'},content:attachmentContext}));
+      // Route this turn through the configured model; appending a selection is only
+      // legal outside a publication, so it happens before the turn starts.
+      this.selectModel(live.agent,(this.runOptions.get(binding.sessionId)?.snapshot?.config??this.current(live)) as BotConfig);
       live.agent.followup({id:MessageId(randomUUID()),role:'user',source:{kind:'user'},content});await live.agent.whenIdle();signal.throwIfAborted();
       const run=this.runOptions.get(binding.sessionId)!;await run.textDelivery;if(run.deliveryError)throw run.deliveryError;
       await this.ctx.sessions.flush(live.agent.session);
@@ -686,7 +714,7 @@ export class NativeHarness implements HarnessPort {
       return{turnId:String(end.data.turn),outputs:[...text,...live.assets],snapshot:live.snapshot,voiceAttempted:live.voice.attempted,singingAttempted:live.singing.attempted};
     }finally{stopFirstFeedback();signal.removeEventListener('abort',abort);await this.ctx.sessions.flush(live.agent.session);}
   }
-  cancel(sessionId:string):void{const root=this.live.get(sessionId)?.agent;if(!root)return;const pending=[root];const seen=new Set<Agent>();while(pending.length){const parent=pending.shift()!;if(seen.has(parent))continue;seen.add(parent);for(const child of this.ctx.agents.list())if(this.ctx.agents.isOwnedBy(child.id,parent))pending.push(child);parent.cancel({kind:'user'});}}
+  cancel(sessionId:string):void{const root=this.live.get(sessionId)?.agent;if(!root)return;const pending=[root];const seen=new Set<Agent>();while(pending.length){const parent=pending.shift()!;if(seen.has(parent))continue;seen.add(parent);for(const child of this.ctx.agents.list())if(child.session.header.parentSession===parent.id)pending.push(child);parent.cancel({kind:'user'});}}
   async dispose(sessionId?:string):Promise<void>{for(const id of [...this.live.keys()])if(!sessionId||id===sessionId){await this.sessionHandles.dispose(id);this.live.delete(id);}}
   async deleteSessions(sessionIds:readonly string[]):Promise<readonly string[]>{return deleteNativeSessions(this.ctx,sessionIds,(ids,remove)=>this.sessionHandles.deleting(ids,async()=>{for(const id of ids)this.live.delete(id);return remove();}));}
 }

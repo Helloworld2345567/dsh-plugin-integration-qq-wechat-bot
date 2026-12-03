@@ -9,6 +9,7 @@ function gate(){let resolve!:()=>void;let reject!:(error:Error)=>void;const prom
 async function fixture(t:TestContext){
   const root=new Context();
   t.after(async()=>{await root.fiber.dispose();while(root.fiber.inertia)await root.fiber.inertia;});
+  root.provide('sessionProjections',{register:async()=>({stateOf:()=>({openTurnStartSeq:null,lastStepStartSeq:null,lastStepBoundary:null,lastTurn:0})})});
   await root.plugin(AgentRegistry);
   const registry=root.get('agents')!;
   const handles=new Map<string,AgentHandle>(),owners=new Map<string,Context>(),disposeCalls:string[]=[],disposeInvocations:string[]=[];
@@ -17,7 +18,7 @@ async function fixture(t:TestContext){
     factoryCalls.push(id);
     owners.set(id,owner);await beforeCreate.get(id)?.();
     const agent={id:SessionId(id),session:{id:SessionId(id)},ctx:owner} as Agent;
-    const detach=registry.enter(agent,undefined);let disposing:Promise<void>|undefined;
+    const detach=registry.enter(agent);let disposing:Promise<void>|undefined;
     const handle:AgentHandle={agent,dispose(){disposeInvocations.push(id);return disposing??=(async()=>{disposeCalls.push(id);await beforeDispose.get(id)?.();detach();})();}};
     handles.set(id,handle);await registry.announce(agent,'startup');return handle;
   };

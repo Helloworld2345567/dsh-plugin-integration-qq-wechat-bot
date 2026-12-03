@@ -16,7 +16,7 @@ QQ official channels, WeChat iLink, multiple bots and personas, and image, voice
 
 ## Install and get started
 
-Requires Node.js 24+, Python 3.12/3.13 and DeepSeek Harness `0.2.1-rc.5`; audio/video processing requires `ffmpeg` and `ffprobe`. Use PowerShell 7 on Windows.
+Requires Node.js 24+, Python 3.12/3.13 and DeepSeek Harness `0.2.2-rc.5`; audio/video processing requires `ffmpeg` and `ffprobe`. Use PowerShell 7 on Windows.
 
 Read [Getting started](getting-started.md), then choose one installation mode:
 

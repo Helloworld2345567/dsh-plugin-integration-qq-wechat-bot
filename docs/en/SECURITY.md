@@ -4,7 +4,7 @@
 
 ## Supported versions
 
-Only the latest `0.2.x` release (currently `0.2.10`) and maintained security fixes on `main` are supported. Earlier releases, unpublished local modifications and incompatible Harness runtimes are outside this scope. The plugin currently requires DeepSeek Harness `0.2.1-rc.5`; this does not imply that all of its upstream transitive dependencies can be upgraded independently.
+Only the latest `0.2.x` release (currently `0.2.11`) and maintained security fixes on `main` are supported. Earlier releases, unpublished local modifications and incompatible Harness runtimes are outside this scope. The plugin currently requires DeepSeek Harness `0.2.2-rc.5`; this does not imply that all of its upstream transitive dependencies can be upgraded independently.
 
 ## Reporting a vulnerability
 

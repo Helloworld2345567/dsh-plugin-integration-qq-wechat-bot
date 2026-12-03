@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {existsSync, globSync} from 'node:fs';
+import {existsSync, globSync, readFileSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, rmdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -78,7 +78,11 @@ export async function killProcessTree(child, timeoutMs = 20_000) {
 
 export async function runEsbuild(args, options = {}) {
   const cli = fileURLToPath(import.meta.resolve('esbuild/bin/esbuild'));
-  return spawnCapture(process.execPath, [cli, ...args], {...options, timeoutMs: options.timeoutMs ?? 180_000});
+  // esbuild provides either a JavaScript launcher or the platform executable at
+  // this path depending on release and install method; run each form directly.
+  const header = readFileSync(cli).subarray(0, 4);
+  const native = header[0] === 0x7f && header[1] === 0x45 && header[2] === 0x4c && header[3] === 0x46 || header[0] === 0x4d && header[1] === 0x5a;
+  return spawnCapture(native ? cli : process.execPath, native ? args : [cli, ...args], {...options, timeoutMs: options.timeoutMs ?? 180_000});
 }
 
 export async function archiveTestPackage(source, home, env) {

@@ -2,7 +2,7 @@
 
 简体中文 | [English](../en/testing.md)
 
-测试使用 Node.js 24+、Python 3.12/3.13 和 Harness `0.2.1-rc.5`。默认使用离线 fixture 或本地测试服务器，不读取真实凭据，不连接真实平台，不发送平台消息。按变更选择最低检查见[开发指南](development.md)。
+测试使用 Node.js 24+、Python 3.12/3.13 和 Harness `0.2.2-rc.5`。默认使用离线 fixture 或本地测试服务器，不读取真实凭据，不连接真实平台，不发送平台消息。按变更选择最低检查见[开发指南](development.md)。
 
 ## 开发时按范围运行
 

@@ -2,7 +2,7 @@
 
 [简体中文](../cn/CONTRIBUTING.md) | English
 
-Development uses Node.js 24+, Python 3.12/3.13 and DeepSeek Harness `0.2.1-rc.5`; use PowerShell 7 on Windows. See [development](development.md) for setup and checks by change type, [testing](testing.md) for command purposes, isolation and CI, and [architecture boundaries](architecture-boundaries.md) for dependencies.
+Development uses Node.js 24+, Python 3.12/3.13 and DeepSeek Harness `0.2.2-rc.5`; use PowerShell 7 on Windows. See [development](development.md) for setup and checks by change type, [testing](testing.md) for command purposes, isolation and CI, and [architecture boundaries](architecture-boundaries.md) for dependencies.
 
 ## Bilingual maintenance
 

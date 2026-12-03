@@ -8,7 +8,7 @@ For panel refactoring and extensions, follow the [UI design guidelines](ui-desig
 
 ## Setup
 
-Prepare Node.js 24+, Python 3.12 or 3.13, `ffmpeg` and `ffprobe`. npm installs the pinned Harness `0.2.1-rc.5`; use PowerShell 7 on Windows. Basic development needs no platform credentials, CUDA, weights or external media services.
+Prepare Node.js 24+, Python 3.12 or 3.13, `ffmpeg` and `ffprobe`. npm installs the pinned Harness `0.2.2-rc.5`; use PowerShell 7 on Windows. Basic development needs no platform credentials, CUDA, weights or external media services.
 
 Run from the repository root:
 
