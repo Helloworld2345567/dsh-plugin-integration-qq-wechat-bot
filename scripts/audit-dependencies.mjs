@@ -10,6 +10,11 @@ const knownDeferred = new Set([
   '@deepseek-ai/libreoffice-kit',
   'undici',
   'zod',
+  // Reachable only through the Harness tree: @deepseek-ai/dsh -> dsh-base ->
+  // dsh-llm-pi-ai -> @earendil-works/pi-ai -> @anthropic-ai/sdk ->
+  // standardwebhooks -> @stablelib/ed25519. Await an upstream release.
+  'standardwebhooks',
+  '@stablelib/ed25519',
 ]);
 const root = JSON.parse(await readFile('package.json', 'utf8'));
 const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));

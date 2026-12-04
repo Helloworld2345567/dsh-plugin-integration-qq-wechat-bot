@@ -7,6 +7,7 @@ This document records verifiable changes for users and maintainers. A third-part
 ## [Unreleased]
 
 - Upgrade to DeepSeek Harness `0.2.2-rc.5`: raise the engine and peer requirements, the `dsh-bot-lifecycle` coordinator contract metadata, installation/environment checks and documentation so the plugin installs on the current Harness runtime.
+- Register the Harness-tree deferred advisories newly introduced by the `0.2.2-rc.5` dependency tree (`standardwebhooks`, nested `@stablelib/ed25519`) and update both dependency-audit documents.
 - Added `/draw`, `/edit` and Chinese command prefixes for direct image jobs. Edits can use an attached or deferred image, or a delivered image identified by its platform receipt. Concurrent ComfyUI edits upload their references under distinct names.
 - Process inbound messages in arrival order within each conversation and schedule a full batch of eight immediately. Image edits can use a single reference from the current turn. Both RVC backends honor per-turn tuning.
 - Overview now provides filterable, paginated delivery records with manual retry, delivery stages, acceptance times and platform receipts. Timing distinguishes the first model content chunk from the first and last platform acceptance.
