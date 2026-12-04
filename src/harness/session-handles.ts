@@ -69,7 +69,13 @@ export class SessionHandles {
       await Promise.allSettled(targets.flatMap(id=>{const pending=this.pending.get(id);return pending?[pending]:[];}));
       // Managed subagents belong to their manager, not the parent's Cordis scope.
       const parents=targets.flatMap(id=>{const agent=this.handles.get(id)?.agent;return agent?[agent]:[];});
-      await this.ctx.get('subagents')?.drainDescendants(parents);
+      const subagents=this.ctx.get('subagents');
+      if(subagents){
+        // Only provider-owned tree roots can drain; a directly created child has no
+        // runtime owner, and its own handle below still disposes it.
+        const roots=parents.filter(agent=>{try{return subagents.rootOf(agent)===agent;}catch{return false;}});
+        await subagents.drainDescendants(roots);
+      }
       for(const id of targets){
         const handle=this.get(id);
         if(!handle)continue;

@@ -161,7 +161,7 @@ test('deletion drains manager-owned descendants of exact target agents before re
   const child=await f.caller.agents.create({sessionId:SessionId('managed-child')});
   const other=await f.caller.agents.create({sessionId:SessionId('other')});
   f.beforeDispose.set('parent',async()=>{events.push('parent-disposed');assert.equal(f.registry.get(child.agent.id),undefined);});
-  f.root.reflect.provide('subagents',{async drainDescendants(parents:readonly Agent[]){
+  f.root.reflect.provide('subagents',{rootOf(agent:Agent){return agent;},async drainDescendants(parents:readonly Agent[]){
     assert.deepEqual(parents,[parent.agent]);assert.equal(parents[0],parent.agent);
     assert.equal(f.registry.get(parent.agent.id),parent.agent);
     events.push('draining');entered.resolve();await finish.promise;
