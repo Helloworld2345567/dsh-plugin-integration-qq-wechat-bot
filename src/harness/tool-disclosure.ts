@@ -5,6 +5,8 @@ export const TOOL_LOADER='bot_tools';
 const alwaysVisible=new Set([TOOL_LOADER,'structured_output']);
 /** Tools the model sees without loading them through {@link TOOL_LOADER}. */
 export function isAlwaysVisible(name:string):boolean {return alwaysVisible.has(name);}
+/** Whether one admitted tool is declared to the model for this turn. */
+export function visibleTool(name:string,loaded:ReadonlySet<string>):boolean {return alwaysVisible.has(name)||loaded.has(name);}
 const summaries:Readonly<Record<string,string>>={
   read:'Read local files',write:'Write local files',edit:'Edit local files',read_image:'View a local image',
   glob:'Find files by path',grep:'Search file contents',pwsh:'Run PowerShell commands',bash:'Run shell commands',

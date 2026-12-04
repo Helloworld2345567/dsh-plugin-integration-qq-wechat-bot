@@ -16,6 +16,7 @@ import type {ResolvedToolSet} from '@deepseek-ai/dsh-tools';
 import type {NativeHarness} from '../../src/harness/bridge.js';
 import {scopeKey} from '../../src/core/identity.js';
 import {sessionWorkingDirectory} from '../../src/core/workspaces.js';
+import {visibleTool} from '../../src/harness/tool-disclosure.js';
 import {freezeTurn} from '../../src/core/policy.js';
 import {imageServiceSettingsSchema} from '../../src/core/image-service-config.js';
 import {botSchema,type BotSettings,type InboundMessage} from '../../src/core/types.js';
@@ -296,15 +297,14 @@ export async function apply(ctx:Context){
     assert.equal(ctx.workingDirectory.get(child.agent.session),await realpath(customCwd));
     const disposeChildCompletion=child.agent.ctx.tools.register({name:'structured_output',description:'fixture completion',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:String(value)}]},execute:async()=>'CHILD_COMPLETION_OK'});
     try{
-      // 0.2.2 decides model-visible tools per step, so resolve the step admission first.
+      // The disclosure executor owns the model-facing list; the registry owns admission.
+      const empty=new Set<string>();
       const childToolSet=await ctx.tools.resolve({agent:child.agent,modelSelection:child.agent.model.current()!,signal:AbortSignal.timeout(5000)});
-      const childPrompt=await child.agent.ctx.systemPrompt.assemble({scope:child.agent,toolSet:childToolSet});
-      assert.deepEqual(childPrompt.tools.map(tool=>tool.name).sort(),['bot_tools','structured_output'],'a child completion tool must be visible without loading');
+      const childVisible=ctx.tools.schemas(child.agent,childToolSet).map(tool=>tool.name).filter(name=>visibleTool(name,empty)).sort();
       childToolSet.dispose();
+      assert.deepEqual(childVisible,['bot_tools','structured_output'],'a child completion tool must be visible without loading');
       assert.equal(ctx.tools.schemas(agent).some(tool=>tool.name==='structured_output'),false,'the child completion definition must not enter the root registry');
-      const rootToolSet=await ctx.tools.resolve({agent,modelSelection:agent.model.current()!,signal:AbortSignal.timeout(5000)});
-      const rootPrompt=await agent.ctx.systemPrompt.assemble({scope:agent,toolSet:rootToolSet});assert.equal(rootPrompt.tools.some(tool=>tool.name==='structured_output'),false);
-      rootToolSet.dispose();
+      assert.equal(ctx.tools.schemas(agent).map(tool=>tool.name).filter(name=>visibleTool(name,empty)).includes('structured_output'),false,'the root turn must not declare the child completion tool');
       const completed=await execTool(ctx,{name:'structured_output',arguments:{},callId:ToolCallId('child-completion'),agent:child.agent,signal:AbortSignal.timeout(5000)});
       assert.equal(completed.isError,false,JSON.stringify(completed));assert.ok(completed.content.some(block=>block.type==='text'&&block.text==='CHILD_COMPLETION_OK'),'child completion must pass both channel guards');
     }finally{disposeChildCompletion();}

@@ -5,7 +5,8 @@ import {mediaOperationRegistry,type MediaOperationRegistry} from '../core/media-
 import type { Context } from '@deepseek-ai/cordis';
 import { type Agent, type ModelSelection, installModelSelection } from '@deepseek-ai/dsh-agent';
 import { MessageId, ToolCallId, ReasoningEffortId, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
-import { defineTool } from '@deepseek-ai/dsh-tools';
+import { defineTool, projectToolSchema, type ToolDefinition, type ToolExecutor, type ToolBatchInput, type ToolBatchResult, type ToolModelInput } from '@deepseek-ai/dsh-tools';
+import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline';
 import { scopeParentOf } from '@deepseek-ai/dsh-scope';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import type {} from '@deepseek-ai/dsh-attachment';
@@ -45,7 +46,7 @@ import {PromptAssembler} from './prompt-assembler.js';
 import {StatsEventAdapter} from './stats-event-adapter.js';
 import {ToolRegistrar} from './tool-registrar.js';
 import {buildChatPrompt,CHAT_PROMPT_SECTIONS,CHAT_PROMPT_CONTEXTS,CHAT_SUPPRESSED_SECTIONS,CHAT_SUPPRESSED_CONTEXTS} from './chat-prompt.js';
-import {TOOL_LOADER,loadTools,isAlwaysVisible,projectPresentation,toolCatalogDescription,toolInstructions} from './tool-disclosure.js';
+import {TOOL_LOADER,loadTools,isAlwaysVisible,visibleTool,projectPresentation,toolCatalogDescription,toolInstructions} from './tool-disclosure.js';
 import {CapabilityRegistry} from '../core/capability-registry.js';
 import {deleteNativeSessions} from './session-deletion.js';
 import {SessionHandles} from './session-handles.js';
@@ -73,6 +74,23 @@ interface RunningTurn extends HarnessRunOptions {
 }
 function renderMedia(_args:unknown,value:string):ContentBlock[]{const {modelImages,...result}=JSON.parse(value);return [{type:'text',text:JSON.stringify(result)},...(modelImages??[])];}
 function registeredMediaResult(value:string):string {const result=JSON.parse(value);return result.registeredForDelivery===true?JSON.stringify({...result,deliveryState:'registered',platformSent:false}):value;}
+/**
+ * Declare only the tools this turn loaded, plus the always-visible ones.
+ * Registration, step admission and dispatch stay owned by the registry, so
+ * loading changes the model-facing list without unregistering a capability.
+ */
+class DisclosureExecutor implements ToolExecutor {
+  private pipeline?:ToolExecutionPipeline;
+  constructor(private readonly ctx:Context,private readonly visible:(name:string)=>boolean){}
+  describe(tools:readonly ToolDefinition[]):ToolModelInput {
+    return {schemas:tools.filter(tool=>this.visible(tool.name)).map(tool=>projectToolSchema(tool,false))};
+  }
+  execute(input:ToolBatchInput):Promise<ToolBatchResult> {
+    this.pipeline??=new ToolExecutionPipeline(this.ctx);
+    return executeToolBatch(input,this.pipeline,()=>10);
+  }
+}
+
 export class NativeHarness implements HarnessPort {
   readonly live=new Map<string,LiveSession>();
   readonly prompts=new PromptAssembler();
@@ -83,6 +101,7 @@ export class NativeHarness implements HarnessPort {
   private readonly initializing=new WeakMap<Agent,Promise<LiveSession>>();
   private readonly contributions=new Map<Agent,()=>Promise<void>>();
   private readonly closedTerminals=new WeakMap<Agent,Set<string>>();
+  private readonly executors=new WeakSet<Agent>();
   readonly skillFiles:DynamicSkills;
   private readonly runOptions=new Map<string,RunningTurn>();
   private current(live:LiveSession):BotConfig {const current=this.repos.sessions.findBinding(live.binding.key);return this.repos.personas.effectiveConfig(current?.sessionId===live.binding.sessionId?current:live.binding);}
@@ -496,6 +515,9 @@ export class NativeHarness implements HarnessPort {
   }
   private tools(ctx:Context,ownerLive:LiveSession):void{
     const scope=ownerLive.binding.key;
+    // Model-facing disclosure lives in the executor projection: the registry keeps
+    // registering, admitting and dispatching every capability.
+    if(!ownerLive.agent||!this.executors.has(ownerLive.agent)){ctx.tools.setExecutor(new DisclosureExecutor(ctx,name=>visibleTool(name,ownerLive.loadedTools)));if(ownerLive.agent)this.executors.add(ownerLive.agent);}
     const register=(tool:any):()=>void=>{
       if(!this.capabilities.has(tool.name))this.capabilities.register({name:tool.name,schema:tool.parameters,concurrency:'parallel',execute:(_args:any,context:any)=>context.invoke()});
       const wrapped={...tool,execute:(args:any,exec:any)=>this.capabilities.execute(tool.name,args,{signal:exec.signal,scopeKey:ownerLive.binding.key,agent:exec.agent,invoke:()=>tool.execute(args,exec)})};

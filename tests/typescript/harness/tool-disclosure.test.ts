@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {ToolSchema} from '@deepseek-ai/dsh-llm';
 import type {PromptPresentation} from '@deepseek-ai/dsh-system-prompt';
-import {isAlwaysVisible,loadTools,projectPresentation,toolCatalogDescription,toolInstructions,TOOL_LOADER} from '../../../src/harness/tool-disclosure.js';
+import {isAlwaysVisible,loadTools,projectPresentation,toolCatalogDescription,toolInstructions,visibleTool,TOOL_LOADER} from '../../../src/harness/tool-disclosure.js';
 
 const tool=(name:string,description=`Full ${name} instructions.`):ToolSchema=>({name,description,parameters:{type:'object',properties:{privateArgument:{type:'string'}}}});
 const presentation=(sections:string[]=[]):PromptPresentation=>({sections:sections.map(name=>({name,text:`${name} instructions`})),contexts:[{name:'bot-memory',text:'Keep my preference'}],variables:{cwd:'workspace'}});
@@ -16,6 +16,13 @@ test('only the loader and completion tool bypass step-time deferred loading',()=
   assert.deepEqual(loadTools(['read','read'],available,loaded),['read']);
   assert.deepEqual([...loaded],['read']);
   assert.equal(available.length,4,'loading does not unregister tools');
+});
+
+test('declared tools are the always-visible ones plus those loaded this turn',()=>{
+  assert.equal(visibleTool(TOOL_LOADER,new Set()),true);
+  assert.equal(visibleTool('structured_output',new Set()),true);
+  assert.equal(visibleTool('read',new Set()),false);
+  assert.equal(visibleTool('read',new Set(['read'])),true);
 });
 
 test('unavailable tool requests do not partially load the batch',()=>{

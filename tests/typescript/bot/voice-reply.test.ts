@@ -40,7 +40,7 @@ async function fixture(t:any){
 /** Drive the registered channel tools with a scripted model and the same live session as the runtime. */
 function voiceTurn(f:Awaited<ReturnType<typeof fixture>>,snapshot:TurnSnapshot,signal:AbortSignal){
   const agent={id:f.binding.sessionId},tools=new Map<string,any>();
-  const ctx:any={on:()=>{},effect:()=>{},agents:{list:()=>[agent]},tools:{guard:()=>{},schemas:()=>[],definitions:()=>[],get:()=>undefined,register:(tool:any)=>{tools.set(tool.name,tool);return()=>tools.delete(tool.name);}}};
+  const ctx:any={on:()=>{},effect:()=>{},agents:{list:()=>[agent]},tools:{guard:()=>{},schemas:()=>[],definitions:()=>[],get:()=>undefined,setExecutor:()=>()=>{},register:(tool:any)=>{tools.set(tool.name,tool);return()=>tools.delete(tool.name);}}};
   const features=new BotFeatures(f.runtime);
   const bridge=new NativeHarness(ctx,f.store.repositories(),f.assets,f.media,{voice:features.voice.bind(features)});
   const live:LiveSession={agent:agent as LiveSession['agent'],binding:f.binding,snapshot,sources:snapshot.sourceIds,skills:{},assets:[],images:new Map(),
