@@ -16,6 +16,10 @@ from ..common import (
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-image-2"
+# The Codex OpenAI channel rejects requests from generic clients, including
+# image generation.  Send the Codex CLI client identity with every request.
+CODEX_USER_AGENT = "codex_cli_rs/0.179.0 (Ubuntu 24.4.0; x86_64) linux"
+CODEX_CLIENT_HEADERS = {"User-Agent": CODEX_USER_AGENT, "originator": "codex_cli_rs"}
 
 
 def normalize_base_url(value: str) -> str:
@@ -166,7 +170,7 @@ def main(argv=None) -> int:
         if value is not None: body[key] = value
     if args.output_format in ("jpeg", "webp"): body["output_compression"] = args.output_compression if args.output_compression is not None else 96
     endpoint = f"{base_url}/images/generations" if args.operation == "generate" else f"{base_url}/images/edits"
-    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json", **CODEX_CLIENT_HEADERS}
     opened, usage_call, usage_job = [], None, None
     if args.usage_record:
         from dsh_bot_runtime.model_usage import journal

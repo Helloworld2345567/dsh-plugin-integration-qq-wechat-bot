@@ -10,6 +10,8 @@ from .comfyui.image_api import _comfy_image_records, _inject_comfy_prompt, norma
 # module. The worker now selects an adapter explicitly, while integrations
 # importing the canonical module continue to see the legacy helpers.
 from .openai.image_api import (  # noqa: F401
+    CODEX_CLIENT_HEADERS,
+    CODEX_USER_AGENT,
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     common_parser,

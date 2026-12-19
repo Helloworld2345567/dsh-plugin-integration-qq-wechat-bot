@@ -416,6 +416,8 @@ class WorkerTests(unittest.TestCase):
 
         def request(_session, method, url, **kwargs):
             self.assertEqual((method, url), ('POST', 'https://example.invalid/v1/images/edits'))
+            self.assertEqual(kwargs['headers']['User-Agent'], image_api.CODEX_USER_AGENT)
+            self.assertEqual(kwargs['headers']['originator'], 'codex_cli_rs')
             self.assertEqual(kwargs['data'], {'model': 'animated-image-model', 'prompt': 'exercise', 'n': '1',
                 'output_format': 'gif', 'frame_count': '16', 'frame_duration_ms': '120'})
             self.assertEqual([field for field, _ in kwargs['files']], ['image', 'image'])
