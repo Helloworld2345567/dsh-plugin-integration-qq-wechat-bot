@@ -1,3 +1,4 @@
+import {SUMMARY_TOKENS} from './harness/cost-compaction.js';
 import type {Context} from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 export const name='bot-unified-chat';
@@ -9,7 +10,7 @@ export async function registerMode(ctx:Context):Promise<()=>Promise<void>>{
     {id:'tool-fs-search',name:'@deepseek-ai/dsh-tool-fs-search',config:{sampleOverCapGlobResults:false}},
     {id:'compaction',name:'cordis:group',group:true,isolate:{compaction:true,toolResultPruner:true},config:[
       {id:'tool-result-pruner',name:'@deepseek-ai/dsh-compaction-tool-result-pruner',config:{thresholdChars:8192,headChars:4096,tailChars:1024}},
-      {id:'compaction-basic',name:'@deepseek-ai/dsh-compaction-basic',config:{headroomTokens:2048,maxTokens:1024}},
+      {id:'compaction-basic',name:'@deepseek-ai/dsh-compaction-basic',config:{headroomTokens:2048,maxTokens:SUMMARY_TOKENS}},
       {id:'command-compact',name:'@deepseek-ai/dsh-command-compact'},
     ]},
     {id:'persistent-shell',name:'cordis:group',group:true,isolate:{terminals:true},config:[

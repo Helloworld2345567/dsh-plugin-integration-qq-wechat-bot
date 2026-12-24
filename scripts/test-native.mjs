@@ -44,6 +44,9 @@ env = safeSubprocessEnv({
   ...(webToolsSource ? {BOT_TEST_WEB_TOOLS_SOURCE: webToolsSource} : {}),
 });
 env.OPENAI_API_KEY = 'fixture-not-a-real-key';
+// Unix installations sometimes expose only node and npm via symlinks. Let
+// the isolated plugin manager also discover pnpm beside the real executable.
+if (process.platform !== 'win32') env.PATH = [env.PATH, path.dirname(process.execPath)].filter(Boolean).join(path.delimiter);
 const testPython = await validateTestPython(testPythonCandidate, env);
 env.BOT_PYTHON = testPython;
 env.BOT_TEST_PYTHON = testPython;
@@ -80,6 +83,7 @@ await writeFile(env.npm_config_userconfig, '');
   if (result.status !== 'PASS') throw new Error(`Native fixture reported ${result.status}: ${result.error ?? '<no safe diagnostic>'}`);
 } catch (error) {
   failed = true; process.exitCode = 1;
+  if (error.result?.output) boundedOutput(logs, error.result.output);
   failureEvidence = {'host.log': logs.value, 'error.txt': error.stack ?? error};
   console.error(redactEvidence(error.stack ?? error));
   if (logs.value) console.error(redactEvidence(logs.value));

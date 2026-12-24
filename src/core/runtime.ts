@@ -8,6 +8,7 @@ import {configForWrite} from './types.js';
 import type {ProfileStore} from './profile-store.js';
 import {randomUUID} from 'node:crypto';
 import {freezeTurn,applyTurnSelection,type TurnSelection,permissionsRevoked,trusted,allowedNow,permitted} from './policy.js';
+import {withUsageTask} from './usage.js';
 import {TaskProgress,progressFallback} from './progress.js';
 import {analysisEnabled} from './analysis.js';
 import {botSchema,modelSchema,skillNameSchema} from './types.js';
@@ -305,7 +306,7 @@ export class BotRuntime {
     if(!this.serviceRunning())throw Error('BOT_SERVICE_STOPPED');
     const binding=this.repos.sessions.binding(scope);if(this.busy(binding.key))throw new SystemMessageError('busyCompact');if(this.quiescing)throw new SystemMessageError('upgrading');if(!binding.persisted)throw new SystemMessageError('noCompactContext');if(!this.harness.compact)throw new SystemMessageError('compactUnsupported');
     const controller=new AbortController();let answer='';
-    const done=Promise.resolve().then(async()=>{answer=await this.harness.compact!(binding,controller.signal);if(controller.signal.aborted)throw new SystemMessageError('compactCancelled');}).finally(()=>{this.maintenance.delete(binding.key);this.schedule(binding.key);});
+    const done=Promise.resolve().then(async()=>{answer=await withUsageTask('command',()=>this.harness.compact!(binding,controller.signal));if(controller.signal.aborted)throw new SystemMessageError('compactCancelled');}).finally(()=>{this.maintenance.delete(binding.key);this.schedule(binding.key);});
     this.maintenance.set(binding.key,{controller,sessionId:binding.sessionId,done});await done;return answer;
   }
   queueSessionAction(binding:SessionBinding,snapshot:TurnSnapshot,input:DeferredSessionAction,signal:AbortSignal):{status:'queued';actionId:string;action:string}{
@@ -458,7 +459,7 @@ export class BotRuntime {
     const controller=new AbortController();
     const deadline=(this.turnTimeoutMs>0?AbortSignal.timeout(this.turnTimeoutMs):new AbortController().signal);const signal=AbortSignal.any([controller.signal,deadline]);
     this.repos.inbox.mark(key,sourceIds,'processing');this.repos.telemetry.metrics.updateTurnMetrics(key,sourceIds,{sessionId:binding.sessionId,attachmentsStartedAt:Date.now()});
-    const done=Promise.resolve().then(async()=>{
+    const done=withUsageTask(direct?'direct':'chat',()=>Promise.resolve().then(async()=>{
       let autoAsrFailure=false;
       let progress:TaskProgress|undefined;
       try{
@@ -475,7 +476,7 @@ export class BotRuntime {
         if(binding.scope.kind==='private'&&config.progressReply.enabled){
           progress=new TaskProgress({signal,active,systemLocale:snapshot.systemLocale,
             intervalMs:config.progressReply.intervalSeconds*1000,
-            format:(facts,progressSignal)=>(direct?undefined:this.harness.formatProgress?.(binding,this.activeTurnSnapshot(binding)??snapshot,facts,progressSignal))??Promise.resolve(progressFallback(facts.stage,snapshot.systemLocale)),
+            format:(facts,progressSignal)=>(direct||config.progressReply.mode==='local'?undefined:this.harness.formatProgress?.(binding,this.activeTurnSnapshot(binding)??snapshot,facts,progressSignal))??Promise.resolve(progressFallback(facts.stage,snapshot.systemLocale)),
             deliver:async(text,runId,sequence,expiresAt)=>{
               if(!active())return;
               for(const delivery of this.repos.deliveries.deliveries(['pending']))if(delivery.purpose==='progress'&&delivery.progress?.runId===runId)this.repos.deliveries.deliveryState(delivery,'cancelled');
@@ -498,13 +499,18 @@ export class BotRuntime {
         const imageReferences=new Set<string>();
         let imageBytes=0;
         const transcripts=new Map<string,string>();
+        // A later quoted copy may already contain the same channel asset's transcript.
+        for(const message of messages)for(const input of [...message.attachments,...message.quoted?.attachments??[]]){
+          if(input.kind==='audio'&&input.handle&&input.transcript?.trim())transcripts.set(input.handle,input.transcript);
+        }
         const ensureTranscript=async(input:InboundMessage['attachments'][number],assetId:string):Promise<void>=>{
-          if(input.kind!=='audio'||input.transcript)return;
+          if(input.kind!=='audio')return;
+          if(input.transcript?.trim()){transcripts.set(assetId,input.transcript);return;}
           const previous=transcripts.get(assetId);
           if(previous){input.transcript=previous;return;}
           autoAsrFailure=true;progress?.update('transcription');
           if(!analysisEnabled(config,'asr'))throw new Error('MEDIA_ANALYSIS_DISABLED');
-          const result=await this.media.run(key,'transcribe',config,[assetId],{question:'Transcribe this audio faithfully in its original language.'},signal,()=>{if(!active())throw new Error('MEDIA_TOOL_DISABLED');},snapshot);
+          const result=await this.media.run(key,'transcribe',config,[assetId],{transcriptOnly:true},signal,()=>{if(!active())throw new Error('MEDIA_TOOL_DISABLED');},snapshot);
           let value:any;try{value=result.text?JSON.parse(result.text):undefined;}catch{value=undefined;}
           const transcript=typeof value?.transcript==='string'?value.transcript.trim():'';
           if(!transcript)throw new Error('EMPTY_TRANSCRIPT');
@@ -572,7 +578,7 @@ export class BotRuntime {
       // Queue workers own delivery failures; they must not relabel completed model requests.
       await this.flushDeliveries();
       }finally{progress?.stop();this.processing.delete(key);this.resumeSessionActions(key);this.schedule(key);}
-    });
+    }));
     this.processing.set(key,{controller,sessionId:binding.sessionId,sourceIds,done});await done;
   }
   async flushDeliveries():Promise<void>{if(this.serviceRunning())await this.deliveryWorker.flush();}
@@ -654,7 +660,7 @@ export class BotRuntime {
     this.repos.telemetry.snapshots.saveTurnSnapshot(binding.sessionId,snapshot);
     const synthetic:InboundMessage={id:sourceId,scope:binding.scope,text:prompt,attachments:[],reply:latest.reply,replyEnvelope:latest.replyEnvelope,timestamp:Date.now()};
     let answer:{turnId:string;outputs:Output[];snapshot:TurnSnapshot}|undefined;
-    const done=Promise.resolve().then(async()=>{
+    const done=withUsageTask(kind,()=>Promise.resolve().then(async()=>{
       runSignal.throwIfAborted();
       let result:HarnessResult,stagedTurnId:string|undefined;
       try{
@@ -672,7 +678,7 @@ export class BotRuntime {
       runSignal.throwIfAborted();const current=this.repos.sessions.findBinding(key);
       if(!current||current.sessionId!==binding.sessionId||current.generation!==binding.generation||permissionsRevoked(snapshot,this.effectiveConfig(current),this.repos.bots.bot(binding.scope.botId),binding.scope))throw Error('AUTOMATION_CONTEXT_CHANGED');
       answer={turnId:result.turnId,outputs:await this.prepareReplyOutputs(binding,result,runSignal),snapshot:result.snapshot};
-    }).finally(()=>{this.processing.delete(key);this.resumeSessionActions(key);this.schedule(key);});
+    })).finally(()=>{this.processing.delete(key);this.resumeSessionActions(key);this.schedule(key);});
     this.processing.set(key,{controller,sessionId:binding.sessionId,sourceIds:[],done});
     await done;return answer!;
   }

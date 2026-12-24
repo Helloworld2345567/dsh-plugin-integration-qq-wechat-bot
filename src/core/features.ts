@@ -44,6 +44,13 @@ export function renderStats(value:StatsResult,locale:SystemLocale='zh'):string {
   const t=(key:Parameters<typeof systemMessage>[1],params?:Parameters<typeof systemMessage>[2])=>systemMessage(locale,key,params);
   const s=value.summary;const lines=[t('statsHeading',{range:value.range.preset}),t('statsBots',{online:s.onlineBots,total:s.totalBots}),t('statsMessages',{received:s.received,sent:s.sent,unknown:s.unknown,failed:s.failed,cancelled:s.cancelled}),t('statsTokens',{tokens:s.knownTokens,input:s.inputTokens,output:s.outputTokens,read:s.cacheReadTokens,write:s.cacheWriteTokens,unknown:s.unknownUsageCalls,calls:s.calls})];
   lines.push(t('statsUnreported',{read:s.unknownCacheReadCalls,write:s.unknownCacheWriteCalls,reasoning:s.unknownReasoningCalls}));
+  const amount=Object.entries(s.estimatedCost).map(([currency,cost])=>`${currency} ${Number(cost.toPrecision(7))}`).join(' + ')||t('statsUnavailable');
+  lines.push(t('statsMetering',{rate:s.cacheHitRate===null?t('statsUnavailable'):new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:2}).format(s.cacheHitRate),
+    amount,measured:s.cacheMeasuredCalls,calls:s.calls,unknown:s.unknownCostCalls}));
+  lines.push(t('statsTasks',{count:value.taskCount,alerts:value.alertCount,unattributed:value.unattributedCalls}));
+  if(value.pricing.issues.includes('rates'))lines.push(t('statsRatesInvalid'));
+  else if(!value.pricing.configured)lines.push(t('statsRatesMissing'));
+  if(value.pricing.issues.includes('alerts'))lines.push(t('statsAlertsInvalid'));
   for(const model of value.models)lines.push(t('statsModel',{bot:model.botId,provider:model.provider,model:model.model,kind:model.kind,tokens:model.knownTokens,calls:model.calls,unknown:model.unknownUsageCalls}));
   for(const bot of value.bots)lines.push(t('statsBot',{name:bot.name,status:bot.status,groups:bot.groupSupport==='unsupported'?t('groupsUnsupported'):t('knownGroups',{count:bot.groupCount})}));
   for(const group of value.groups)lines.push(t('statsGroup',{name:group.name??group.groupId,bot:group.botId,state:group.state}));

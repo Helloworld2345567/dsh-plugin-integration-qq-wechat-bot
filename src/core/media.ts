@@ -7,7 +7,7 @@ import {imageServiceSettingsSchema,type ImageServiceSettings} from './image-serv
 import {analysisEnabled,type AnalysisProvider,type AnalysisRole} from './analysis.js';
 import type {RuntimeRepositories} from './ports/application.js';
 import type { Asset, BotConfig, MediaInput, TurnSnapshot } from './types.js';
-import {normalizeProviderUsage,type MediaUsageCall} from './usage.js';
+import {currentUsageTask,normalizeProviderUsage,type MediaUsageCall} from './usage.js';
 import {validateMediaParameters,INPUT_LIMITS,VIDEO_LIMITS,AUDIO_LIMITS,isAudioInput} from './limits.js';
 import {mediaOperationRegistry,MediaOperationRegistry,serviceOperationFor,type MediaOperation} from './media-operation-registry.js';
 import {MEDIA_WORKER_PROTOCOL,MEDIA_WORKER_PROTOCOL_VERSION,type MediaWorkerJob,type WorkerPort} from './worker-port.js';
@@ -89,12 +89,32 @@ export class MediaService {
       await this.cleanupJob(job);
     }
   }
-  private async cleanupJob(job:MediaJobRecord):Promise<void>{
+  /** Recover completed and interrupted dispatches before the only copy of the journal is removed. */
+  private async captureUsage(job:MediaJobRecord,directory:string):Promise<void>{
+    const file=path.join(directory,'model-usage.json');
+    let raw:unknown;
+    try{
+      if(await realpath(file)!==path.join(await realpath(job.workspace!),'.bot','jobs',job.id,'model-usage.json'))throw Error('JOB_USAGE_PATH_INVALID');
+      raw=JSON.parse(await readFile(file,'utf8'));
+    }catch(error){
+      if((error as NodeJS.ErrnoException).code==='ENOENT'||error instanceof SyntaxError)return;
+      throw error;
+    }
+    if(!Array.isArray(raw))return;
+    const modelCalls:MediaUsageCall[]=raw.filter(call=>call?.attempted===true&&typeof call.id==='string'&&Number.isSafeInteger(call.at))
+      .map(call=>({task:job.task,id:call.id,attempted:true,at:call.at,provider:job.provider,
+        model:typeof call.model==='string'?call.model:job.requestedModel,usage:normalizeProviderUsage(call.usage)}));
+    this.deps.media.jobs.patchJob(job.id,{modelCalls});
+    const botId=job.botId??(job.scope?this.deps.sessions.findBinding(job.scope)?.scope.botId:undefined);
+    if(botId)this.deps.stats.projection.upsertMediaCalls(job.id,botId,modelCalls);
+  }
+  private async cleanupJob(job:MediaJobRecord,collectUsage=true):Promise<void>{
     try{
       if(!job.workspace||!path.isAbsolute(job.workspace)||!job.scope||!job.directory)throw Error('JOB_CLEANUP_PATH_INVALID');
       const root=path.resolve(job.workspace,'.bot','jobs'),directory=path.resolve(root,job.id);
       if(path.dirname(directory)!==root||path.resolve(job.directory)!==directory)throw Error('JOB_CLEANUP_PATH_INVALID');
       if(await jobHasLiveProcess(directory))throw Error('JOB_PROCESS_ACTIVE');
+      if(collectUsage&&!job.modelCalls)await this.captureUsage(job,directory);
       await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
       this.deps.media.jobs.patchJob(job.id,{cleanedAt:Date.now(),cleanupError:undefined});
     }catch(error){this.deps.media.jobs.patchJob(job.id,{cleanupError:error instanceof Error?error.message:'JOB_CLEANUP_FAILED'});}
@@ -124,8 +144,9 @@ export class MediaService {
     const workspace=await this.assets.workspace(scope).catch(error=>{this.active.delete(id);throw error;}),directory=path.join(workspace,'.bot','jobs',id),startedAt=Date.now();let provider:string|undefined;let requestedModel:string|undefined;
     const persist=(value:Record<string,unknown>)=>this.deps.media.jobs.patchJob(id,value);
     let lease:Awaited<ReturnType<TransformSlots['acquire']>>|undefined;
-    const captureUsage=async()=>{try{const raw=JSON.parse(await readFile(path.join(directory,'model-usage.json'),'utf8'));if(!Array.isArray(raw))return;const modelCalls:MediaUsageCall[]=raw.filter(c=>c?.attempted===true&&typeof c.id==='string'&&Number.isSafeInteger(c.at)).map(c=>({id:c.id,attempted:true,at:c.at,provider,model:typeof c.model==='string'?c.model:requestedModel,usage:normalizeProviderUsage(c.usage)}));persist({modelCalls});const binding=this.deps.sessions.findBinding(scope);if(binding)this.deps.stats.projection.upsertMediaCalls(id,binding.scope.botId,modelCalls);}catch{/* No dispatched model call is claimed without a journal entry. */}};
-    persist({id,scope,sessionId:binding?.sessionId,inputAssetIds:[...inputs],operation,directory,workspace,state:descriptor.localTransform?'queued':'running',startedAt});
+    // Capture ownership when dispatching. The worker journal cannot choose the task or bot.
+    const owner={id,scope,sessionId:binding?.sessionId,botId:binding?.scope.botId,task:currentUsageTask(),directory,workspace};
+    persist({...owner,inputAssetIds:[...inputs],operation,state:descriptor.localTransform?'queued':'running',startedAt});
     try{
     combined.throwIfAborted();
     if(descriptor.localTransform){lease=await this.slots.acquire(operation==='convert_gif'?2:1,combined);combined.throwIfAborted();authorize?.();persist({state:'running'});}
@@ -193,7 +214,7 @@ export class MediaService {
       persist({state:'complete',assetIds,contextAssetIds,finishedAt:Date.now()});
       assertSession();return {text:result.text,coverage:result.coverage,incomplete:result.incomplete,assetIds,contextAssetIds,...(result.music?{music:result.music}:{})};
     }catch(error){const serviceError=error instanceof ServiceContractError?error.serviceError:undefined;persist({state:serviceError?.category==='UNKNOWN_STATE'||error instanceof Error&&error.message==='SINGING_SERVICE_STATE_UNKNOWN'?'unknown':combined.aborted||serviceError?.category==='CANCELLED'?'cancelled':'failed',finishedAt:Date.now(),error:serviceError?.category??(error instanceof Error?error.message:'MEDIA_FAILED')});throw error;}finally{
-      try{if(!descriptor.localTransform)await captureUsage();await this.cleanupJob({id,scope,workspace,directory});}
+      try{await this.cleanupJob({...owner,provider,requestedModel},!descriptor.localTransform);}
       finally{this.active.delete(id);lease?.release();}
     }
   }

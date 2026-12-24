@@ -1,5 +1,5 @@
 import type {Asset} from '../types.js';
-import type {MediaUsageCall} from '../usage.js';
+import type {MediaUsageCall,UsageTask} from '../usage.js';
 
 /** Registered inbound and generated media, owned by one channel identity. */
 export interface AssetRepository {
@@ -25,6 +25,7 @@ export interface MediaJobRecord {
   readonly state?: MediaJobState | string;
   readonly provider?: string;
   readonly requestedModel?: string;
+  readonly task?: UsageTask;
   readonly modelCalls?: readonly MediaUsageCall[];
   readonly directory?: string;
   readonly workspace?: string;

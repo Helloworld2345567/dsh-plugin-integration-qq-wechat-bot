@@ -193,7 +193,7 @@ export const panelStyles = `
 .bot-admin .error { color: var(--danger); }
 .bot-admin .stats-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
 .bot-admin .stats-card { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.bot-admin .stats-card strong { font-size: 26px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.bot-admin .stats-card strong { overflow-wrap: anywhere; font-size: 26px; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .bot-admin .stats-table-wrap { overflow-x: auto; }
 .bot-admin .stats-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .bot-admin .stats-table th, .bot-admin .stats-table td { padding: 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
@@ -247,7 +247,7 @@ export const panelStyles = `
   .bot-admin .app-content { padding: 16px 12px 24px; }
   .bot-admin .page-header { display: grid; gap: 12px; }
   .bot-admin .page-actions { justify-content: flex-start; }
-  .bot-admin .stats-cards { gap: 7px; }
+  .bot-admin .stats-cards { gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bot-admin .stats-card { padding: 10px; }
   .bot-admin .stats-card strong { font-size: 22px; }
   .bot-admin .card, .bot-admin .section-card { padding: 14px; }

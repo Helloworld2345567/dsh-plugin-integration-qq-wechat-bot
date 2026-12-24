@@ -8,6 +8,11 @@ const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
 test('processing reply defaults preserve the existing heartbeat and validate the interval',()=>{
   const config=configSchema.parse({schemaVersion:4,id:'progress',name:'Progress',personaPrompt:'A'});
   assert.deepEqual(config.progressReply,{enabled:true,intervalSeconds:60});
+  for(const mode of ['local','model']){
+    const progressReply={enabled:true,intervalSeconds:90,mode};
+    assert.deepEqual(configSchema.parse({...config,progressReply}).progressReply,progressReply);
+  }
+  assert.throws(()=>configSchema.parse({...config,progressReply:{enabled:true,mode:'invalid'}}));
   assert.equal(configSchema.parse({...config,progressReply:{enabled:false,intervalSeconds:10}}).progressReply.enabled,false);
   assert.throws(()=>configSchema.parse({...config,progressReply:{enabled:true,intervalSeconds:9}}));
   assert.throws(()=>configSchema.parse({...config,progressReply:{enabled:true,intervalSeconds:3601}}));

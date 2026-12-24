@@ -91,14 +91,18 @@ export class SqliteStatsData implements StatsDataPort {
       const botId = job.botId ?? bindings.get(job.scope ?? '');
       if (!botId) continue;
       let calls = job.modelCalls ?? [];
-      if (!job.modelCalls && /^[a-zA-Z0-9_-]{1,100}$/.test(job.id)) {
+      if (!job.modelCalls && !job.workspace && /^[a-zA-Z0-9_-]{1,100}$/.test(job.id)) {
         try {
           const raw = JSON.parse(readFileSync(path.join(this.database.home, 'jobs', job.id, 'model-usage.json'), 'utf8'));
-          if (Array.isArray(raw)) calls = raw.filter(call => call?.attempted === true && typeof call.id === 'string' && Number.isSafeInteger(call.at)).map(call => ({id:call.id, attempted:true, at:call.at, provider:job.provider, model:typeof call.model === 'string' ? call.model : job.requestedModel, usage:normalizeProviderUsage(call.usage)}));
+          if (Array.isArray(raw)) {
+            calls = raw.filter(call => call?.attempted === true && typeof call.id === 'string' && Number.isSafeInteger(call.at)).map(call => ({task:job.task, id:call.id, attempted:true, at:call.at, provider:job.provider, model:typeof call.model === 'string' ? call.model : job.requestedModel, usage:normalizeProviderUsage(call.usage)}));
+            this.deps.jobs.patchJob(job.id,{modelCalls:calls});
+          }
         } catch {/* Historical jobs without evidence remain unknown, never zero. */}
       }
       const seen = new Set<string>();
-      this.projection.upsertMediaCalls(job.id, botId, calls.filter(call => !seen.has(call.id) && !!seen.add(call.id)));
+      const unique = calls.filter(call => !seen.has(call.id) && !!seen.add(call.id));
+      this.projection.upsertMediaCalls(job.id, botId, unique.map(call => job.task ? {...call,task:job.task} : call));
     }
   }
 }

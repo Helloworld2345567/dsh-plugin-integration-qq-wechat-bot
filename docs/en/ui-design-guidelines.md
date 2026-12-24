@@ -99,7 +99,7 @@ Consistency applies to action meaning, submission timing, and loading, cancellat
 
 | Page | Existing configuration/capabilities that may be shown | Do not add |
 | --- | --- | --- |
-| Model and replies | Provider, model, reasoning effort when supported, delayed-processing replies and their interval | Temperature, reply style, persona override settings |
+| Model and replies | Provider, model, reasoning effort when supported, progress replies, reminder source and interval | Temperature, reply style, persona override settings |
 | Media | Existing image protocol, ASR protocol, video understanding, TTS engine/voice/reply mode, STS, music, and related settings | New protocols, new parameters, client-defined model paths |
 | Persona | ID, name, persona prompt, and existing open/apply/import actions for `persona.md` and `config.json` | Tags, descriptions, an arbitrary reference-file editor |
 | Services | Existing voice-service addresses and directories, Breeze voices directory, image-service fields, ComfyUI address/workflow, RVC directory, and music-source order | ComfyUI project directory, an independent ComfyUI model selector, a single music source replacing the ordered array |

@@ -193,12 +193,15 @@ def main(argv=None) -> int:
             accounting = response.json()
             if usage_job: journal(usage_job, usage_call, accounting)
         except ValueError: pass
-        if response.status_code != 200: return _failure("IMAGE_PROVIDER_FAILED", args.record)
+        if response.status_code != 200:
+            return _failure(f"PROVIDER_HTTP_{response.status_code}", args.record)
         paths = save_images(response_items(response, session), args.output_dir, args.model, output_format=args.output_format, output_compression=args.output_compression)
         record = {"verdict": "PASS", "outputs": [path.name for path in paths], "returned_count": len(paths)}
         _emit({"verdict": "PASS", "returned_count": len(paths)})
         return 0
-    except (OSError, ValueError, requests.RequestException):
+    except requests.RequestException:
+        return _failure("PROVIDER_CONNECTION_FAILED_MAY_BE_BILLED", args.record)
+    except (OSError, ValueError):
         return _failure("IMAGE_PROVIDER_FAILED", args.record)
     finally:
         for handle, _ in opened: handle.close()

@@ -64,7 +64,7 @@ const commonConfigFields={
   allowHostTools:z.boolean().default(true),hostTools:z.array(z.string().max(100)).max(100).default([]),
   imageStyle:z.string().max(4000).default(''),
   /** Private-chat heartbeat while a foreground task is still running. */
-  progressReply:z.object({enabled:z.boolean().default(true),intervalSeconds:z.number().int().min(10).max(3600).default(60)}).strict().default({enabled:true,intervalSeconds:60}),
+  progressReply:z.object({mode:z.enum(['model','local']).optional(),enabled:z.boolean().default(true),intervalSeconds:z.number().int().min(10).max(3600).default(60)}).strict().default({enabled:true,intervalSeconds:60}),
   archived:z.boolean().default(false),
 };
 

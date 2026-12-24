@@ -1,3 +1,4 @@
+import {currentUsageTask} from '../../../src/core/usage.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import { BotRuntime, type HarnessPort } from '../../../src/core/runtime.js';
 import { configSchema, botSchema, type CallerScope, type InboundMessage, type ChannelAdapter } from '../../../src/core/types.js';
 import {createChannelRegistry} from '../../../src/core/channel-registry.js';
 import { freezeTurn, allowedNow, permitted, mediaConfigNow } from '../../../src/core/policy.js';
+import {progressFallback} from '../../../src/core/progress.js';
 import {resolveImageSkill} from '../../../src/core/image-skill.js';
 import {imageServiceSettingsSchema} from '../../../src/core/image-service-config.js';
 import { publicAddress } from '../../../src/core/network.js';
@@ -405,6 +407,39 @@ test('foreground private task sends interim messages and leaves completion metri
   t.mock.timers.tick(180000);await settleProgress();assert.equal(f.store.deliveries.deliveries().length,3);
 });
 
+test('local progress uses the frozen bot setting and never requests model-generated reminders',async t=>{
+  const entered=gate(),release=gate();
+  let modelCalls=0;
+  const f=await runtimeFixture(t,async(_binding,_messages,_signal,options)=>{
+    options?.onProgress?.('search');entered.resolve();
+    await release.promise;
+    return {turnId:'local-progress',outputs:[{type:'text',text:'done'}],snapshot:options!.snapshot!};
+  });
+  const setSource=(mode:'local'|'model')=>{
+    const current=f.store.bots.bot('one');
+    f.runtime.saveBot({...current,settings:{...current.settings!,progressReply:{enabled:true,mode,intervalSeconds:10}}});
+  };
+  setSource('local');
+  f.runtime.harness.formatProgress=async()=>{modelCalls++;return 'model reminder';};
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:Date.now()});
+  await f.runtime.receive(message('local-progress','帮我查找资料'));
+  const work=f.runtime.process(scopeKey(scope()));
+  try{
+    await entered.promise;
+    setSource('model');
+    t.mock.timers.tick(9_999);await settleProgress();
+    assert.equal(f.store.deliveries.deliveries().length,0);
+    for(const delta of [1,10_000]){t.mock.timers.tick(delta);await settleProgress();}
+    const reminders=f.store.deliveries.deliveries(['sent']);
+    assert.deepEqual(reminders.map(item=>item.purpose),['progress','progress']);
+    assert.deepEqual(reminders.map(item=>item.output.text),[progressFallback('search'),progressFallback('search')]);
+    assert.equal(modelCalls,0);
+  }finally{release.resolve();await work;}
+  t.mock.timers.tick(30_000);await settleProgress();
+  assert.deepEqual(f.store.deliveries.deliveries(['sent']).map(item=>item.replySequence),[1,2,3]);
+  assert.equal(modelCalls,0);
+});
+
 test('group foreground tasks do not request or send progress',async t=>{
   const entered=gate(),release=gate();const f=await runtimeFixture(t,async(_b,_m,_s,options)=>{entered.resolve();await release.promise;return{turnId:'group',outputs:[{type:'text',text:'final'}],snapshot:options!.snapshot!};});
   f.runtime.harness.formatProgress=async()=>{throw Error('group must not generate');};
@@ -413,15 +448,21 @@ test('group foreground tasks do not request or send progress',async t=>{
 });
 
 test('ASR, reminders and first model turn share the snapshot frozen before attachment preparation',async t=>{
-  const entered=gate(),release=gate();const snapshots:string[]=[];let f:Awaited<ReturnType<typeof runtimeFixture>>;
-  f=await runtimeFixture(t,async(_b,_m,_s,options)=>{snapshots.push(options!.snapshot!.config.id);return{turnId:String(snapshots.length),outputs:[{type:'text',text:'final'}],snapshot:options!.snapshot!};});
-  f.media.run=async(key,_operation,config,_inputs,_parameters,_signal,authorize,snapshot)=>{assert.equal(config.id,'default');assert.equal(key,scopeKey(scope()));assert.equal(snapshot?.botId,f.store.sessions.findBinding(key)!.scope.botId);assert.equal(snapshot?.config,config);assert.deepEqual(snapshot,f.store.turnSnapshots.findTurnSnapshot(f.store.sessions.findBinding(key)!.sessionId));assert.equal(typeof authorize,'function');authorize!();entered.resolve();await release.promise;authorize!();return{text:JSON.stringify({transcript:'你好'}),assetIds:[]};};
-  f.runtime.harness.formatProgress=async(_binding,snapshot,facts)=>{assert.equal(snapshot.config.id,'default');assert.equal(facts.stage,'transcription');return '语音还在转写中。';};
+  const entered=gate(),release=gate();const snapshots:string[]=[];
+  const tasks:Array<string|undefined>=[];
+  const observeTask=()=>tasks.push(currentUsageTask()?.id);
+  let f:Awaited<ReturnType<typeof runtimeFixture>>;
+  f=await runtimeFixture(t,async(_b,_m,_s,options)=>{observeTask();snapshots.push(options!.snapshot!.config.id);return{turnId:String(snapshots.length),outputs:[{type:'text',text:'final'}],snapshot:options!.snapshot!};});
+  f.media.run=async(key,_operation,config,_inputs,_parameters,_signal,authorize,snapshot)=>{observeTask();assert.equal(config.id,'default');assert.equal(key,scopeKey(scope()));assert.equal(snapshot?.botId,f.store.sessions.findBinding(key)!.scope.botId);assert.equal(snapshot?.config,config);assert.deepEqual(snapshot,f.store.turnSnapshots.findTurnSnapshot(f.store.sessions.findBinding(key)!.sessionId));assert.equal(typeof authorize,'function');authorize!();entered.resolve();await release.promise;authorize!();return{text:JSON.stringify({transcript:'你好'}),assetIds:[]};};
+  f.runtime.harness.formatProgress=async(_binding,snapshot,facts)=>{observeTask();assert.equal(snapshot.config.id,'default');assert.equal(facts.stage,'transcription');return '语音还在转写中。';};
   f.store.sessions.binding(scope());const asset=await f.assets.save(scopeKey(scope()),{kind:'audio',name:'voice.wav',mime:'audio/wav'},Buffer.from('fixture'));
   const input=message('audio-progress','听语音');input.attachments=[{kind:'audio',name:'voice.wav',mime:'audio/wav',handle:asset.id}];
   t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:Date.now()});await f.runtime.receive(input);const work=f.runtime.process(scopeKey(scope()));await entered.promise;
   await f.runtime.switchPersona(scope(),'sakura');t.mock.timers.tick(60000);await settleProgress();assert.equal(f.store.deliveries.deliveries(['sent'])[0]?.purpose,'progress');
   release.resolve();await work;await f.runtime.receive(message('next','下一轮'));await f.runtime.process(scopeKey(scope()));assert.deepEqual(snapshots,['default','sakura']);
+  assert.ok(tasks[0]);
+  assert.deepEqual(tasks.slice(0,3),[tasks[0],tasks[0],tasks[0]],'ASR, reminder and first agent invocation belong to one task');
+  assert.ok(tasks[3]&&tasks[3]!==tasks[0]);
 });
 
 for(const action of ['stop','new','disable','revoke','close'] as const)test(`${action} cancels a live progress generation and prevents late delivery`,async t=>{

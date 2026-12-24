@@ -27,7 +27,13 @@ export function botSettingsSections({h,ui,t,editor,models,profiles,busy,dirty,im
            reasoningEfforts.length?ui.select(t('reasoningEffort'),editor.model?.reasoningEffort??'', [{id:'',name:t('select')},...reasoningEfforts.map((effort:string)=>({id:effort,name:effort}))],v=>update({model:editor.model?{...editor.model,reasoningEffort:v||undefined}:null})):null,
         ),
       );
-       const behaviorSection=h('div',{className:'section-grid'},h('section',{className:'section-card'},h('h3',null,t('behavior')),ui.toggle(t('processingReply'),progressReply.enabled,()=>setProgressReply({enabled:!progressReply.enabled})),progressReply.enabled?ui.field(t('processingReplyInterval'),String(progressReply.intervalSeconds),v=>setProgressReply({intervalSeconds:Number(v)}),'number',{min:10,max:3600,step:1}):null));
+      const behaviorSection=h('div',{className:'section-grid'},h('section',{className:'section-card'},
+        h('h3',null,t('behavior')),
+        ui.toggle(t('processingReply'),progressReply.enabled,()=>setProgressReply({enabled:!progressReply.enabled})),
+        progressReply.enabled?ui.select(t('progressSource'),progressReply.mode??'model',[
+          {id:'local',name:t('progressLocal')},{id:'model',name:t('progressModel')},
+        ],mode=>setProgressReply({mode})):null,
+        progressReply.enabled?ui.field(t('processingReplyInterval'),String(progressReply.intervalSeconds),v=>setProgressReply({intervalSeconds:Number(v)}),'number',{min:10,max:3600,step:1}):null));
       const mediaSection=h('div',{className:'media-sections'},...['image','asr','video','voice'].map(role=>{
          const options=editor.media[role]??{},status=role==='image'?imageStatus:mediaStatus?.[role],label=({image:t('image'),asr:t('asr'),video:t('video'),voice:t('voiceTts')} as any)[role],enabled=role==='voice'?options.enabled===true:options.enabled!==false,ready=status?.keyConfigured||status?.configured;
          const set=(patch:any)=>update({media:{...editor.media,[role]:{...options,...patch}},...(role==='voice'&&patch.enabled===true?{tools:[...new Set([...editor.tools,'bot_voice'])],skills:[...new Set([...editor.skills,'voice-generation'])]}:{})});

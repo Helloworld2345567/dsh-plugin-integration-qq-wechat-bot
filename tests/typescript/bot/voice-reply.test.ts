@@ -1,3 +1,4 @@
+import {TurnMedia} from '../../../src/harness/turn-media.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -43,7 +44,7 @@ function voiceTurn(f:Awaited<ReturnType<typeof fixture>>,snapshot:TurnSnapshot,s
   const ctx:any={on:()=>{},effect:()=>{},agents:{list:()=>[agent]},tools:{guard:()=>{},schemas:()=>[],definitions:()=>[],get:()=>undefined,setExecutor:()=>()=>{},register:(tool:any)=>{tools.set(tool.name,tool);return()=>tools.delete(tool.name);}}};
   const features=new BotFeatures(f.runtime);
   const bridge=new NativeHarness(ctx,f.store.repositories(),f.assets,f.media,{voice:features.voice.bind(features)});
-  const live:LiveSession={agent:agent as LiveSession['agent'],binding:f.binding,snapshot,sources:snapshot.sourceIds,skills:{},assets:[],images:new Map(),
+  const live:LiveSession={agent:agent as LiveSession['agent'],binding:f.binding,snapshot,sources:snapshot.sourceIds,skills:{},assets:[],turnMedia:new TurnMedia(),
     voice:{attempted:false},singing:{attempted:false},cwd:'',loadedTools:new Set(),toolSections:[]};
   bridge.live.set(f.binding.sessionId,live);
   bridge['tools'](ctx,live);

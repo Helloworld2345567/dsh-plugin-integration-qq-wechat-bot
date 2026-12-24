@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import type {SystemLocale} from '../i18n/common.js';
 import {systemMessage,type SystemMessageKey} from '../i18n/system.js';
 import {randomUUID} from 'node:crypto';
@@ -46,7 +47,9 @@ export class TaskProgress {
   private readonly abort=()=>this.stop();
   constructor(private readonly options:ProgressOptions){
     this.intervalMs=options.intervalMs??PROGRESS_INTERVAL_MS;
-    this.timer=setInterval(()=>{void this.tick();},this.intervalMs);
+    // Timers can be driven from outside the task that created the reminder.
+    const tick=AsyncLocalStorage.bind(()=>{void this.tick();});
+    this.timer=setInterval(tick,this.intervalMs);
     this.timer.unref?.();
     options.signal.addEventListener('abort',this.abort,{once:true});
     if(options.signal.aborted)this.stop();

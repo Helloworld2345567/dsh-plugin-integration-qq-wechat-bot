@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import type {ToolSchema} from '@deepseek-ai/dsh-llm';
+import {readFileSync} from 'node:fs';
+import {createDeveloperMessage,projectToolUpdates,type ToolSchema} from '@deepseek-ai/dsh-llm';
 import type {PromptPresentation} from '@deepseek-ai/dsh-system-prompt';
-import {isAlwaysVisible,loadTools,projectPresentation,toolCatalogDescription,toolInstructions,visibleTool,TOOL_LOADER} from '../../../src/harness/tool-disclosure.js';
+import {ToolGuidance,isAlwaysVisible,loadTools,shouldRestartToolSeries,projectPresentation,toolCatalogDescription,toolInstructions,visibleTool,TOOL_LOADER} from '../../../src/harness/tool-disclosure.js';
 
 const tool=(name:string,description=`Full ${name} instructions.`):ToolSchema=>({name,description,parameters:{type:'object',properties:{privateArgument:{type:'string'}}}});
 const presentation=(sections:string[]=[]):PromptPresentation=>({sections:sections.map(name=>({name,text:`${name} instructions`})),contexts:[{name:'bot-memory',text:'Keep my preference'}],variables:{cwd:'workspace'}});
@@ -56,4 +57,105 @@ test('unknown tools have short first-sentence catalog entries without argument s
   assert.doesNotMatch(description,/More details|然后|privateArgument/);
   assert.ok(description.indexOf('chinese_extension:')<description.indexOf('extension:'));
   assert.equal(description.split('\n').find(line=>line.startsWith('long_extension: ')),`long_extension: ${'x'.repeat(100)}`);
+});
+
+test('batch disclosure and incremental loads yield the same rules once per turn',()=>{
+  const names=['bot_model','bot_persona','bot_image_control','bot_voice_control','bot_session','media_download','bot_send_file','read','write'];
+  const available=names.map(name=>tool(name)),toolSections=[
+    {name:'tool:read',text:'Shared extension rule\nwith a second line'},
+    {name:'tool:write',text:' Shared extension rule\nwith a second line\n'},
+  ];
+  const loadedTools=new Set<string>();
+  const guidance=new ToolGuidance();
+  const load=(...names:string[])=>guidance.disclose({names,available,toolSections,loadedTools});
+  const first=load('bot_model','bot_model','media_download','read');
+  assert.deepEqual(first.loaded,['bot_model','media_download','read']);
+  assert.match(first.instructions.join('\n'),/Honor the user’s requested selection/);
+  const second=load('bot_persona','bot_image_control','bot_voice_control','bot_session','bot_send_file','write');
+  assert.doesNotMatch(second.instructions.join('\n'),/Honor the user’s requested selection|sequentially by default|Shared extension rule/);
+  assert.match(second.instructions.join('\n'),/currentTurnProtocol/);
+  assert.match(second.instructions.join('\n'),/resend=true/);
+  assert.match(second.instructions.join('\n'),/explicit user request/);
+  assert.deepEqual(load(...names).instructions,[]);
+  toolSections[0].text='Updated extension instructions';
+  assert.deepEqual(load('read').instructions,['Updated extension instructions']);
+  toolSections[0].text='Shared extension rule\nwith a second line';
+  const combined=new ToolGuidance().disclose({names,available,toolSections,loadedTools:new Set()});
+  assert.deepEqual([...first.instructions,...second.instructions].sort(),combined.instructions.sort());
+  assert.ok(combined.instructions.includes('Shared extension rule\nwith a second line'));
+  assert.deepEqual([...loadedTools].sort(),names.sort());
+  assert.equal(toolCatalogDescription(available),toolCatalogDescription(available.toReversed()));
+  assert.match(toolCatalogDescription(available),/one names array/);
+  assert.match(toolCatalogDescription([tool('bot_read_more')]),/Read a saved result page this turn/);
+});
+
+test('loading image_generation supplies the frozen skill once without admitting any unrequested schema',()=>{
+  const skill=readFileSync(new URL('../../../skills/image-generation/SKILL.md',import.meta.url),'utf8');
+  const available=[tool('image_generation'),tool('skill'),tool('bot_send_file')];
+  const loadedTools=new Set<string>();
+  let reads=0;
+  let guidance=new ToolGuidance();
+  const load=(...names:string[])=>guidance.disclose({names,available,toolSections:[],loadedTools,readImageSkill:()=>{reads++;return skill+'\nFROZEN_SERVICE_CONTRACT';}});
+  const first=load('image_generation','image_generation');
+  assert.deepEqual(first.loaded,['image_generation']);
+  assert.deepEqual([...loadedTools],['image_generation']);
+  const instructions=first.instructions.join('\n');
+  assert.match(instructions,/FROZEN_SERVICE_CONTRACT/);
+  assert.match(instructions,/Never substitute a different model/);
+  assert.equal(instructions.match(/at most three retries/g)?.length,1);
+  assert.equal(instructions.match(/at most three concurrent media operations/g)?.length,1);
+  assert.doesNotMatch(instructions,/Read image-generation with skill/);
+  assert.deepEqual(load('image_generation').instructions,[]);
+  assert.doesNotMatch(load('bot_send_file','skill').instructions.join('\n'),/FROZEN_SERVICE_CONTRACT|Read image-generation with skill/);
+  assert.equal(reads,1);
+  guidance=new ToolGuidance();
+  load('image_generation');
+  assert.equal(reads,2,'a compaction can remove guidance without resetting admissions');
+});
+
+test('permissions and the complete batch are checked before image instructions are shared',()=>{
+  const available=[tool('image_generation'),tool('skill'),tool('read')],loadedTools=new Set(['skill']);
+  let reads=0;
+  const attempt=(...names:string[])=>new ToolGuidance().disclose({names,available,loadedTools,toolSections:[],readImageSkill:()=>{reads++;throw new Error('SKILL_NOT_ALLOWED');}});
+  assert.throws(()=>attempt('image_generation','removed'),/TOOL_NOT_AVAILABLE/);
+  assert.equal(reads,0);
+  assert.throws(()=>attempt('read','image_generation'),/SKILL_NOT_ALLOWED/);
+  assert.equal(reads,1);
+  assert.deepEqual([...loadedTools],['skill']);
+  const fallback=new ToolGuidance().disclose({names:['image_generation'],available,loadedTools,toolSections:[]});
+  assert.match(fallback.instructions.join('\n'),/Read image-generation with skill/);
+  assert.throws(()=>new ToolGuidance().disclose({names:['image_generation'],available:[],toolSections:[],loadedTools}),/TOOL_NOT_AVAILABLE/);
+});
+
+test('a same-route resume retains the native declaration series including adapter-derived reasoning defaults',()=>{
+  const route={provider:'fixture',model:'chat'};
+  assert.equal(shouldRestartToolSeries(undefined,route),false);
+  assert.equal(shouldRestartToolSeries(route,route),false);
+  assert.equal(shouldRestartToolSeries({...route,reasoningEffort:'high'},route,true),false);
+  assert.equal(shouldRestartToolSeries({...route,reasoningEffort:'high'},route),true);
+  assert.equal(shouldRestartToolSeries(route,{...route,provider:'second'}),true);
+  assert.equal(shouldRestartToolSeries(route,{...route,model:'other'}),true);
+});
+
+test('native route projection activates the exact requested batch and resets it each turn',()=>{
+  const baseline=[tool(TOOL_LOADER)],available=[...baseline,tool('read'),tool('write'),tool('grep')];
+  const loadedTools=new Set<string>();
+  const active=()=>available.filter(item=>visibleTool(item.name,loadedTools));
+  assert.deepEqual(active(),baseline);
+  const {loaded}=new ToolGuidance().disclose({names:['read','write'],available,loadedTools,toolSections:[]});
+  const additions=available.filter(item=>loadedTools.has(item.name));
+  const added=createDeveloperMessage({source:{kind:'tool-registry'},content:loaded.map(toolName=>({type:'tool-addition' as const,toolName}))});
+  const removed=createDeveloperMessage({source:{kind:'tool-registry'},content:loaded.map(toolName=>({type:'tool-removal' as const,toolName}))});
+  const updates=[{messageId:added.id,additions}];
+  const immediate=active();
+  loadedTools.clear();
+  assert.deepEqual(active(),baseline);
+  for(const mode of ['in-history','addition-only',undefined] as const){
+    const current=projectToolUpdates([added],immediate,mode,{tools:baseline,updates});
+    assert.deepEqual(current.messages,mode?[added]:[]);
+    assert.deepEqual(current.tools,mode?[...baseline,...additions.map(tool=>({...tool,deferLoading:true}))]:immediate);
+    const next=projectToolUpdates([added,removed],active(),mode,{tools:baseline,updates:[...updates,{messageId:removed.id,additions:[]}]});
+    assert.deepEqual(next.messages,mode==='in-history'?[added,removed]:[]);
+    assert.deepEqual(next.tools,mode==='in-history'?current.tools:baseline);
+  }
 });

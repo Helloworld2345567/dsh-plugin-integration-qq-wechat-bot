@@ -261,7 +261,8 @@ def main(argv=None) -> int:
         paths = _comfy_image_records(requests.Session(), base_url, workflow_path, args.prompt, args.output_dir, args.model, timeout=args.timeout, output_format=args.output_format, output_compression=args.output_compression, inputs=getattr(args, "image", None), width=args.width, height=args.height, batch_size=args.n, usage_job=usage_job)
         record = {"verdict": "PASS", "outputs": [path.name for path in paths], "returned_count": len(paths)}; _emit({"verdict": "PASS", "returned_count": len(paths)}); return 0
     except WorkflowInspectionError: return _failure(REFERENCE_SLOT_UNAVAILABLE, args.record, 2)
-    except (OSError, ValueError, requests.RequestException): return _failure("IMAGE_PROVIDER_FAILED", args.record)
+    except requests.RequestException: return _failure("PROVIDER_CONNECTION_FAILED_MAY_BE_BILLED", args.record)
+    except (OSError, ValueError): return _failure("IMAGE_PROVIDER_FAILED", args.record)
     finally:
         if args.record and record.get("verdict") == "PASS": args.record.parent.mkdir(parents=True, exist_ok=True); args.record.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
 

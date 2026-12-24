@@ -35,6 +35,23 @@ class GoogleImageTests(unittest.TestCase):
             "mimeType": "image/png", "data": base64.b64encode(data).decode("ascii")
         }}]}}], "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 4}}
 
+    def test_google_journal_counts_tool_inputs_and_thoughts_once_and_drops_content(self):
+        from dsh_bot_runtime.model_usage import journal
+        path = self.root / "usage.json"
+        job = {"usagePath": str(path), "endpoint": {"model": "fixture"}}
+        usage = dict(self.payload(b'img')['usageMetadata'], toolUsePromptTokenCount=2,
+                     thoughtsTokenCount=6, totalTokenCount=15, cachedContentTokenCount=1, private='secret')
+        journal(job, journal(job), {"usageMetadata": usage})
+        journal(job, journal(job), {"usageMetadata": dict(usage, totalTokenCount=13)})
+        journal(job, journal(job), self.payload(b'img'))
+        rows = json.loads(path.read_text())
+        self.assertNotIn("secret", path.read_text())
+        self.assertEqual(rows[0]["usage"], {"prompt_tokens": 5, "completion_tokens": 10,
+                          "total_tokens": 15, "prompt_cache_hit_tokens": 1,
+                          "completion_tokens_details": {"reasoning_tokens": 6}})
+        self.assertNotIn("usage", rows[1])
+        self.assertEqual(rows[2]["usage"], {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7})
+
     def test_dispatcher_uses_google_defaults(self):
         args = image_api.parse_args(["generate", "--protocol", "google", "--prompt", "test", "--dry-run"])
         self.assertEqual(args.base_url, google_api.DEFAULT_BASE_URL)

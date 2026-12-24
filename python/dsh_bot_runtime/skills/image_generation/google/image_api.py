@@ -234,7 +234,7 @@ def main(argv=None) -> int:
             usage_call = journal(usage_job)
         response = request_with_retry(session, "POST", endpoint, headers=headers, timeout=args.timeout or None, json=body)
         if response.status_code != 200:
-            return _failure("IMAGE_PROVIDER_FAILED", args.record)
+            return _failure(f"PROVIDER_HTTP_{response.status_code}", args.record)
         payload = response.json()
         if usage_job:
             accounting = {"model": payload.get("model", args.model), "usageMetadata": payload.get("usageMetadata")} if isinstance(payload, dict) else {"model": args.model}
@@ -243,7 +243,9 @@ def main(argv=None) -> int:
         record = {"verdict": "PASS", "outputs": [path.name for path in paths], "returned_count": len(paths)}
         _emit({"verdict": "PASS", "returned_count": len(paths)})
         return 0
-    except (OSError, ValueError, KeyError, TypeError, requests.RequestException):
+    except requests.RequestException:
+        return _failure("PROVIDER_CONNECTION_FAILED_MAY_BE_BILLED", args.record)
+    except (OSError, ValueError, KeyError, TypeError):
         return _failure("IMAGE_PROVIDER_FAILED", args.record)
     finally:
         if args.record and record.get("verdict") == "PASS":

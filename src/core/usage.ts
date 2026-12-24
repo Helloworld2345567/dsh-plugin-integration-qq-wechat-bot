@@ -1,9 +1,22 @@
-export type UsageKind='agent'|'subagent'|'compaction'|'media'|'progress';
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {randomUUID} from 'node:crypto';
+
+export const usageKinds=['agent','subagent','compaction','media','progress','session-title'] as const;
+export type UsageKind=typeof usageKinds[number];
+export type UsageOrigin='chat'|'direct'|'scheduled'|'proactive'|'command';
+export interface UsageTask {readonly id:string;readonly origin:UsageOrigin}
+const usageTask=new AsyncLocalStorage<UsageTask>();
+/** Only the host starts a task. Inherit it across parallel calls, retries and asynchronous follow-up work. */
+export function withUsageTask<T>(origin:UsageOrigin,work:()=>T):T {
+  return usageTask.run(Object.freeze({id:randomUUID(),origin}),work);
+}
+export function currentUsageTask():UsageTask|undefined{return usageTask.getStore();}
+
 export interface TokenUsage {inputTokens:number;outputTokens:number;cacheReadTokens?:number;cacheWriteTokens?:number;reasoningTokens?:number;totalTokens?:number}
-export interface MediaUsageCall {id:string;attempted:true;at:number;provider?:string;model?:string;usage?:TokenUsage}
+export interface MediaUsageCall {task?:UsageTask;id:string;attempted:true;at:number;provider?:string;model?:string;usage?:TokenUsage}
 export interface StatsSessionOwner {sessionId:string;botId:string;rootSessionId:string;kind:UsageKind}
-export interface NativeUsageFact {sessionId:string;seq:number;time:number;type:string;turn?:number;step?:number;provider?:string;model?:string;usage?:TokenUsage;compactionId?:string}
-export interface AuxiliaryUsageCall {id:string;at:number;provider:string;model:string;usage?:unknown;kind:'compaction'|'progress'}
+export interface NativeUsageFact {task?:UsageTask;sessionId:string;seq:number;time:number;type:string;turn?:number;step?:number;provider?:string;model?:string;usage?:TokenUsage;compactionId?:string}
+export interface AuxiliaryUsageCall {task?:UsageTask;id:string;at:number;provider:string;model:string;usage?:unknown;kind:'compaction'|'progress'|'session-title'}
 export type UsageEvent=
   | {type:'session.owner';sessionId:string;botId:string;rootSessionId:string;kind:UsageKind}
   | {type:'usage.context';sessionId:string;seq:number;at:number;provider?:string;model?:string}
@@ -24,6 +37,20 @@ export function normalizeNativeUsage(value:unknown):TokenUsage|undefined{
   if(!Number.isSafeInteger(known)||(result.totalTokens!==undefined&&result.totalTokens<known))return;
   return result;
 }
+/**
+ * Native adapters such as pi-ai omit zero counters. The native total and
+ * disjoint inputs can prove a missing cache count is zero. Media providers
+ * report inclusive prompt counts, which cannot establish this by subtraction.
+ * Keep the raw journal unchanged for replay.
+ */
+export function meteredUsage(kind:UsageKind,usage:TokenUsage|undefined):TokenUsage|undefined {
+  if(!usage||kind==='media'||usage.totalTokens===undefined)return usage;
+  const {inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens}=usage;
+  if(cacheReadTokens!==undefined&&cacheWriteTokens!==undefined)return usage;
+  if(inputTokens+outputTokens+(cacheReadTokens??0)+(cacheWriteTokens??0)!==totalTokens)return usage;
+  return {...usage,cacheReadTokens:cacheReadTokens??0,cacheWriteTokens:cacheWriteTokens??0};
+}
+
 /** OpenAI-compatible media counters include cache hits in aggregate prompt input. */
 export function normalizeProviderUsage(value:unknown):TokenUsage|undefined{
   if(!value||typeof value!=='object')return;const u=value as Record<string,any>;

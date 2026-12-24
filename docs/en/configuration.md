@@ -66,6 +66,66 @@ Put optional `--size WxH` and `--n count` before the prompt. Use a separate `--`
 
 ComfyUI edits use one reference input. The workflow needs one `LoadImage` connected to the image output, for example through `VAEEncode` into the sampler. If the input cannot be identified, the plugin asks for an editing workflow before uploading.
 
+## Statistics, estimates and task flags
+
+In **Statistics**, compare similar periods with the same bot, model and call category filters. Model details include the provider. Categories distinguish the main agent, subagents, compaction, media, progress notices and session titles. Historical totals use available records only. Calls without a task ID still count toward the overview.
+
+- **Cache hit rate** is weighted by tokens. When the exact native total equals the sum of the disjoint input, output and reported cache counters, omitted cache counters are zero. Inclusive media prompt totals do not establish that. Only calls with known cache reads and a measurable positive input total qualify. Divide total cache reads by total input for those calls, including uncached input, reads and writes. Check the share of measurable calls alongside the rate. The rate is unknown when no calls qualify.
+- **Estimated cost** uses the currently configured prices effective at the time of each call, summed separately by currency. Check the share of priced calls. Missing prices, incomplete counters that affect pricing, inconsistent totals and unpriced cache writes leave a call's cost unknown. Totals include known amounts only and exclude charges such as per-image or per-second fees. Check the provider's bill for the actual charge.
+
+Set the variables in the environment that starts Harness and restart it after changes. For standalone installations, restart the entire launcher. The project does not automatically load `.env`. Replace the fictional provider, model and rates in this PowerShell example before use.
+
+```powershell
+$env:BOT_TOKEN_RATES_JSON = '[{"provider":"example","model":"sample","currency":"CNY","input":1,"read":0.1,"write":1,"output":2}]'
+$env:BOT_TASK_ALERTS_JSON = '{"calls":12,"tokens":100000,"cost":{"CNY":0.5}}'
+```
+
+`BOT_TOKEN_RATES_JSON` takes an array of prices. The default `[]` disables estimates.
+
+| Fields per row | Values and scope |
+| --- | --- |
+| `provider`, `model`, `currency` | Match the first two IDs exactly as recorded on calls. Use three uppercase letters for the currency. |
+| `input`, `read`, `write`, `output` | Nonnegative prices **per million tokens** for uncached input, cache reads, cache writes and output respectively. `write` is optional. Output already includes reasoning tokens. |
+| `from`, `to` | Optional Unix milliseconds or ISO 8601 timestamps with a time zone. Start inclusive, end exclusive. The start defaults to timestamp 0. An omitted end extends to the next price for the same provider and model. |
+| `peakMultiplier`, `holidays` | Optional positive multiplier on all rates Monday–Friday 09:00–12:00 and 14:00–18:00 UTC+8, excluding end times. List excluded dates as an array of `YYYY-MM-DD` strings. |
+
+Duplicate start times or explicitly overlapping intervals for one provider and model, or any invalid field, disable the whole price table. Gaps remain unpriced. Editing historical rates changes historical estimates.
+
+`BOT_TASK_ALERTS_JSON` applies to each task within the current filters. `calls` and `tokens` are positive integers, defaulting to 12 calls and 100000 known tokens. `cost` maps currencies to positive amounts per task and defaults to `{}`. Reaching any threshold flags the task in Statistics without stopping execution or sending a platform notification. Fields are optional. Invalid configuration restores all default thresholds.
+
+### Early compaction based on estimated cost
+
+Early compaction defaults off. To enable it, configure prices and set `BOT_COST_COMPACTION=1`. Normal context pressure handling, overflow recovery and manual compaction remain available. A summary request adds cost, may lose details and can reduce cache hits on the next request. Check call frequency and prices for long sessions before enabling it.
+
+1. At the start of a main-agent turn, the current context and each of the last four main-model requests in that session must reach 32768 input tokens. The provider and model must match. Each of the four requests needs known cache reads and a positive cost estimate in the same currency. A turn can contribute multiple requests.
+2. The candidate history must end at a completed reply and remove at least half the context. The leading system message, at least three recent turns and at least 16% of the context remain.
+3. The forecast covers four future requests. It uses the lowest effective input price in the sample, excludes output charges and also checks current prices, taking the lower value. It deducts 2048 tokens from the removal per request. Overhead includes the full summary input, up to 1024 summary output tokens and the retained input of the first request after compaction. Each input estimate adds 2048 tokens and uses the highest current input, read or write price.
+4. Forecast savings must exceed 125% of that overhead to attempt early compaction. After compaction or an error during the attempt, the next five main-agent turn checks skip the forecast. Fewer follow-up requests or a change in cache behavior can still raise actual costs.
+
+## Chat context and tool costs
+
+These behaviors apply automatically. Routine chat starts each turn with only `bot_tools`. The model loads the smallest set of tools it needs together in one `names` array. After validation of the whole batch, tools become available at the next step. Loading does not execute tools. Later loads add only new rules. The main agent and subagents load tools independently, reset each turn and recheck permissions at execution.
+
+### Context reuse
+
+A separate time notice appears at the first step of each turn. With the same model and settings, the native snapshot can reuse unchanged memory and skill context. Harness sends incremental tool declarations where supported and refreshes declarations when it cannot express a change. A model switch or compaction may require resending context. Provider cache hits are not guaranteed.
+
+### Images and audio
+
+Loading `image_generation` also reads the authorized built-in image skill, saving a separate `skill` call. Within a turn, the main agent and subagents can share concurrent image generation, editing or transcription requests and reuse complete results when the service, model, ordered input attachments and parameters match. An agent can omit pixels or transcripts it has already received.
+
+The model should use `image_generation.newVersion=true` only when the user explicitly requests another version with identical parameters. A new version may incur another charge. Reuse the attachment for redelivery. The flag applies to the tool only and preserves retry limits.
+
+### Paging tool results
+
+Selected web, document, search, file, terminal and session tools can preview the beginning and end of text over 4096 and up to 1000000 UTF-16 code units.
+
+The model passes `page.ref` to `bot_read_more` and continues from `page.nextOffset` or searches with a literal `query` (up to 256 units and no longer than a page). The zero-based `offset` and `limit` of 2–6000 (default 6000) use UTF-16 units. `nextOffset=null` ends the saved result. Pages cannot recover text truncated upstream.
+
+Each agent retains at most 16 results and 1000000 units in total per turn, evicting the oldest first. Access expires at turn end or permission revocation. Larger results follow host handling.
+
+The `bot_stats` tool defaults to a summary. Set `detail` to `bots`, `models`, `trend`, `groups`, `tasks` or `alerts`. `offset` starts at 0 and `limit` defaults to 5 rows (range 1–20). A page may be shorter, so follow the returned `nextOffset`.
+
 ## Installer, launcher and Harness variables
 
 `BOT_INSTALL_LAYERS` defaults to required `core,basic-media`, with optional `voice-generation`, `music`, `singing-rvc`; CLI `--layers=` takes priority. `BOT_SOURCE_ROOT` is for source installation, testing and rollback validation only.
@@ -76,7 +136,10 @@ Harness manages `DSH_PROFILE`, `DSH_PROFILE_DIR`, `DSH_SESSION_ID` and `DSH_WEB_
 
 TTS and STS voices are independent. Refresh under **Bots → Media** scans saved library settings without first saving the draft. Voice selection remains in the bot draft with other edits until **Save**, then applies next turn. Addresses/directories save on **Services**. ASR/video understanding follow the bot's chat model; ASR can independently select chat or transcription protocol.
 
-**Processing replies** under **Bots → Run** controls stage notices during unfinished private tasks. It defaults on, at 60-second intervals configurable from 10–3600 seconds; off sends final results only.
+Under **Bots → Run**, choose settings for the bot and click **Save**. Changes apply from the next turn.
+
+- **Progress replies** are on by default every 60 seconds, adjustable from 10 to 3600 seconds. Set **Reminder source** to **Local template** (`progressReply.mode=local`) to keep private progress notices without making model calls for them. Turn progress replies off to send only final results.
+- **Reasoning effort** lists the levels supported by the selected model. For routine chat, choose `low` when offered or leave the field blank for the default. This setting preserves session overrides and other bots' choices. Compare reasoning tokens, total cost and answer quality on similar tasks.
 
 The main Config schema has these fields, configurable in the Harness bundle:
 
@@ -138,4 +201,4 @@ Trusted private users can manage tasks in natural language, such as “remind me
 
 Background tasks use the current session's history/persona and require a running host. Stopping the current task cancels reply generation; pausing/deleting the schedule stops future triggers. QQ proactive quotas and WeChat context validity are platform-controlled. Generation completion does not confirm delivery; consult delivery records.
 
-Processing replies calls the turn's chat model for private stage notices, falls back to local text on failure and stops on completion/cancellation. Groups, scheduled tasks and proactive conversations do not use these notices.
+The default **Chat model** source (`model`) makes an extra call to the turn's chat model for each progress notice and falls back to a local template on failure. Direct `/draw` and `/edit` commands always use local notices. Reminders stop on completion or cancellation. Groups, scheduled tasks and proactive conversations do not use these notices.

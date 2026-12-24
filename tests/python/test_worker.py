@@ -370,7 +370,18 @@ class WorkerTests(unittest.TestCase):
         combined = stdout.getvalue() + record.read_text(encoding='utf8')
         self.assertNotIn('private prompt', combined); self.assertNotIn('private.invalid', combined)
         self.assertNotIn('private-secret', combined); self.assertNotIn(str(self.root), combined)
-        self.assertEqual(json.loads(stdout.getvalue())['error']['code'], 'IMAGE_PROVIDER_FAILED')
+        self.assertEqual(json.loads(stdout.getvalue())['error']['code'], 'PROVIDER_CONNECTION_FAILED_MAY_BE_BILLED')
+
+    def test_image_rejection_preserves_only_the_status_code_for_retry_policy(self):
+        record = self.root / 'rejected.json'
+        response = Mock(status_code=403)
+        response.json.return_value = {'error': 'private upstream response'}
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture'}), patch('dsh_bot_runtime.skills.image_generation.openai.image_api.request_with_retry', return_value=response) as dispatch, patch('sys.stdout', new_callable=io.StringIO):
+            result = image_api.main(['generate', '--prompt', 'private prompt', '--base-url', 'https://private.invalid/v1',
+                                     '--output-dir', str(self.root), '--record', str(record)])
+        self.assertEqual(result, 1)
+        dispatch.assert_called_once()
+        self.assertEqual(json.loads(record.read_text(encoding='utf8')), {'verdict':'FAIL', 'error':{'code':'PROVIDER_HTTP_403'}})
 
     def test_image_client_normalizes_jpeg_and_does_not_replay_paid_requests(self):
         from PIL import Image
@@ -518,6 +529,29 @@ class WorkerTests(unittest.TestCase):
         with patch.object(media_api,'request',return_value=response({'received_media':False})) as request:
             with self.assertRaisesRegex(media_api.AnalysisError,'MEDIA_NOT_RECEIVED'):media_api.execute(job)
             request.assert_called_once()
+
+    def test_auto_asr_is_transcript_only_and_rejects_incomplete_answers(self):
+        file = self.root / 'speech.wav'
+        file.write_bytes(b'fixture')
+        job = self.job('transcribe', file, transcriptOnly=True)
+        job['endpoint']['protocol'] = 'chat_completions'
+        def response(text, received=True, finish='stop'):
+            body = json.dumps({'received_media': received, 'transcript': text})
+            return {'choices': [{'finish_reason': finish, 'message': {'content': body}}]}
+        with patch.object(media_api, 'prepare_audio', return_value=(file, 1.5)), patch.object(media_api, 'request') as request:
+            request.return_value = response('一句话')
+            result = media_api.execute(job)
+            prompt = request.call_args.kwargs['body']['messages'][0]['content'][0]['text']
+            self.assertNotIn('summary', prompt)
+            self.assertNotIn('uncertainty', prompt)
+            self.assertEqual(result['coverage'], 'AUDIO_TRANSCRIPT')
+            self.assertEqual(json.loads(result['text'])['transcript'], '一句话')
+            for reply, error in [(response(' '), 'EMPTY_TRANSCRIPT'), (response('', False), 'MEDIA_NOT_RECEIVED'),
+                                 (response('cut', finish='length'), 'MODEL_OUTPUT_TRUNCATED')]:
+                request.return_value = reply
+                with self.assertRaisesRegex(media_api.AnalysisError, error):
+                    media_api.execute(job)
+            self.assertEqual(request.call_count, 4)
 
     def test_analysis_http_uses_only_injected_key_and_does_not_retry_uncertain_requests(self):
         import requests

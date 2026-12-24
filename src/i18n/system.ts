@@ -43,7 +43,7 @@ const zh={
   scheduleListIdInvalid:"list 不接受 jobId",
   scheduleCreateOnly:"时间与提示词只用于 create",
   proactiveSetOnly:"设置参数只用于 set",
-  statsUsage:"/stats [today|7d|30d|all|custom] [bot=ID] [model=名称] [kind=agent|subagent|compaction|media|progress] [from=日期 to=日期] [groups]",
+  statsUsage:"/stats [today|7d|30d|all|custom] [bot=ID] [model=名称] [kind=agent|subagent|compaction|media|progress|session-title] [from=日期 to=日期] [groups]",
 
   modelRequired:'请在机器人配置中选择聊天模型',
   rollbackChanged:'已有后续修改，不能覆盖回退',
@@ -83,6 +83,9 @@ const zh={
   proactiveStatus:'主动会话：{state}\n每日上限：{limit}\n静默：{from}-{to}\n时区：{timezone}',enabled:'开启',disabled:'关闭',paused:'暂停',proactiveMissing:'主动会话未配置。使用 /proactive on 开启。',proactiveEnabled:'主动会话已开启。',proactiveDisabled:'主动会话已关闭。',proactiveQueued:'主动会话已排队，将在当前会话空闲后执行。',proactiveUpdated:'主动会话配置已更新。',proactiveUsage:'用法：/proactive on|off|status|now|set key=value',
   noSchedules:'当前没有定时任务。',scheduleDefaultPrompt:'执行定时任务并报告结果',scheduleCreated:'定时任务已创建：{id}\n下次执行：{time}（{timezone}）',scheduleIdRequired:'需要任务 ID',scheduleMissing:'定时任务不存在',scheduleResumed:'定时任务已恢复。',schedulePaused:'定时任务已暂停。',scheduleDeleted:'定时任务已删除。',scheduleQueued:'定时任务已排队，将在当前会话空闲后执行。',scheduleUsage:'用法：/schedule list|create|pause|resume|run|delete',
   progressAttachments:'附件还在准备中，暂时还没有最终结果。',progressTranscription:'语音还在转写中，暂时还没有最终结果。',progressModel:'请求还在处理中，暂时还没有最终结果。',progressTool:'当前任务步骤还在执行中，暂时还没有最终结果。',progressImage:'图片还在处理中，暂时还没有最终结果。',progressMedia:'媒体还在处理中，暂时还没有最终结果。',progressSearch:'资料还在查找中，暂时还没有最终结果。',
+  statsMetering:'缓存命中率 {rate}（覆盖 {measured}/{calls} 次调用） · 已估费用 {amount}（另有 {unknown} 次无法估算）',
+  statsTasks:'已计量任务 {count} · 达到提醒阈值 {alerts} · 未归类调用 {unattributed}',
+  statsUnavailable:'未知',statsRatesMissing:'请配置 BOT_TOKEN_RATES_JSON 以估算费用。',statsRatesInvalid:'BOT_TOKEN_RATES_JSON 无效，费用估算已暂停。',statsAlertsInvalid:'BOT_TASK_ALERTS_JSON 无效，已采用默认阈值。',
   statsHeading:'统计（北京时间）：{range}',statsBots:'机器人在线 {online}/{total}',statsMessages:'消息：收到 {received}，平台接受 {sent}，结果未知 {unknown}，失败 {failed}，取消 {cancelled}',statsTokens:'已知 token {tokens}（未缓存输入 {input}，输出 {output}，缓存读 {read}，缓存写 {write}）；用量未知 {unknown}/{calls} 次',statsUnreported:'缓存读/写未报告 {read}/{write} 次；推理未报告 {reasoning} 次。',statsModel:'{bot} · {provider}/{model} · {kind}：{tokens} token，{calls} 次，{unknown} 次用量未知',statsBot:'{name}：{status}；{groups}',groupsUnsupported:'群聊不支持',knownGroups:'已知群 {count}（非完整名单）',statsGroup:'群 {name} ({bot})：{state}',statsMissingTime:'另有 {count} 条历史发送缺少时间，不计入指定日期。',
 } as const;
 export type SystemMessageKey=keyof typeof zh;
@@ -128,7 +131,7 @@ const en:Record<SystemMessageKey,string>={
   scheduleListIdInvalid:"list does not accept jobId",
   scheduleCreateOnly:"Time and prompt parameters are only valid for create",
   proactiveSetOnly:"Settings parameters are only valid for set",
-  statsUsage:"/stats [today|7d|30d|all|custom] [bot=ID] [model=name] [kind=agent|subagent|compaction|media|progress] [from=date to=date] [groups]",
+  statsUsage:"/stats [today|7d|30d|all|custom] [bot=ID] [model=name] [kind=agent|subagent|compaction|media|progress|session-title] [from=date to=date] [groups]",
 
   modelRequired:'Select a chat model in the bot settings.',
   rollbackChanged:'Later changes exist and cannot be overwritten by a rollback.',
@@ -168,6 +171,9 @@ const en:Record<SystemMessageKey,string>={
   proactiveStatus:'Proactive conversations: {state}\nDaily limit: {limit}\nQuiet hours: {from}-{to}\nTime zone: {timezone}',enabled:'On',disabled:'Off',paused:'Paused',proactiveMissing:'Proactive conversations are not configured. Use /proactive on to enable them.',proactiveEnabled:'Enabled proactive conversations.',proactiveDisabled:'Disabled proactive conversations.',proactiveQueued:'A proactive conversation is queued and will run when the session is idle.',proactiveUpdated:'Updated proactive conversation settings.',proactiveUsage:'Usage: /proactive on|off|status|now|set key=value',
   noSchedules:'There are no scheduled tasks.',scheduleDefaultPrompt:'Execute the scheduled task and report the result',scheduleCreated:'Created scheduled task: {id}\nNext run: {time} ({timezone})',scheduleIdRequired:'A task ID is required.',scheduleMissing:'The scheduled task does not exist.',scheduleResumed:'Resumed the scheduled task.',schedulePaused:'Paused the scheduled task.',scheduleDeleted:'Deleted the scheduled task.',scheduleQueued:'The scheduled task is queued and will run when the session is idle.',scheduleUsage:'Usage: /schedule list|create|pause|resume|run|delete',
   progressAttachments:'Still preparing the attachments. No final result yet.',progressTranscription:'Still transcribing the audio. No final result yet.',progressModel:'Still processing the request. No final result yet.',progressTool:'Still working on the current step. No final result yet.',progressImage:'Still processing the image. No final result yet.',progressMedia:'Still processing the media. No final result yet.',progressSearch:'Still looking for information. No final result yet.',
+  statsMetering:'Cache hit rate {rate} ({measured}/{calls} calls covered) · Estimated cost {amount} ({unknown} more calls unpriced)',
+  statsTasks:'Metered tasks {count} · At threshold {alerts} · Unattributed calls {unattributed}',
+  statsUnavailable:'Unknown',statsRatesMissing:'Set BOT_TOKEN_RATES_JSON to estimate costs.',statsRatesInvalid:'Invalid BOT_TOKEN_RATES_JSON. Cost estimates are unavailable.',statsAlertsInvalid:'Invalid BOT_TASK_ALERTS_JSON. Using default thresholds.',
   statsHeading:'Statistics (Beijing time): {range}',statsBots:'Bots online: {online}/{total}',statsMessages:'Messages: {received} received, {sent} accepted by platform, {unknown} unknown, {failed} failed, {cancelled} cancelled',statsTokens:'Known tokens: {tokens} (uncached input {input}, output {output}, cache read {read}, cache write {write}); unknown usage: {unknown}/{calls} calls',statsUnreported:'Unreported cache reads/writes: {read}/{write} calls; unreported reasoning: {reasoning} calls.',statsModel:'{bot} · {provider}/{model} · {kind}: {tokens} tokens, {calls} calls, {unknown} with unknown usage',statsBot:'{name}: {status}; {groups}',groupsUnsupported:'Group chats are not supported',knownGroups:'Known groups: {count} (not a complete list)',statsGroup:'Group {name} ({bot}): {state}',statsMissingTime:'Another {count} historical sends have no timestamp and are excluded from the selected dates.',
 };
 export const systemMessages={zh,en};
