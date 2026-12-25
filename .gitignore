@@ -3,6 +3,8 @@
 /packages/*/dist/
 /.codex/
 /coverage/
+/pip-audit.json
+/pip-audit-ci.json
 /outputs/
 *.tgz
 *.db

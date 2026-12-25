@@ -43,8 +43,8 @@ jobs:
       - name: 运行依赖审计
         run: |
           npm run audit:dependencies
-          pip-audit -r requirements.txt -r requirements-voice-generation.txt --format json > pip-audit.json
           pip-licenses --from=mixed --format=json > pip-licenses.json
+          python scripts/audit-python-dependencies.py
 
       - name: 上传审计证据
         if: always()
@@ -53,6 +53,7 @@ jobs:
           name: dependency-audit-${{ github.run_id }}
           path: |
             pip-audit.json
+            pip-audit-ci.json
             pip-licenses.json
           if-no-files-found: ignore
           retention-days: 7

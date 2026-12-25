@@ -26,11 +26,17 @@ npm ls --all
 ```powershell
 python -m pip install -r requirements-ci.txt -r requirements-voice-generation-ci.txt -r requirements-audit-ci.txt
 python -m pip check
-pip-audit -r requirements.txt -r requirements-voice-generation.txt
+python scripts/audit-python-dependencies.py
 pip-licenses --from=mixed --format=table
 ```
 
 `pip check` 检测安装依赖冲突；`pip-audit` 发现漏洞后应确认修复版本和兼容性；许可证结果需与上游声明核对。运行这些命令前确认 `python` 和工具属于该临时环境。
+
+## Python 审计与临时例外
+
+CI 对运行时版本范围和固定的 CI 快照分别执行 `pip-audit --strict`，两次都包含可选语音依赖。原始报告分别保存在 `pip-audit.json` 和 `pip-audit-ci.json`，包含暂缓项。
+
+截至 2026-12-25，[Pillow 公告 CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) 涉及项目未使用的 `ImageMath` 运算。[上游补丁](https://github.com/python-pillow/Pillow/pull/10641) 已合并，尚无可安装的修复版。仅当两份报告都只列出 Pillow 13.0.0 的这条公告、均无修复版本且源码检查未发现 `ImageMath` 或 `_imagingmath` 引用时，CI 才会发出警告并暂缓阻断。例外于 2027-01-15 00:00 UTC 失效。修复版发布后应同步提高 `requirements.txt` 的最低版本、更新 `requirements-ci.txt` 及第三方声明，并删除例外。
 
 ## Harness 已知暂缓项
 

@@ -26,11 +26,17 @@ Install CI dependencies and audit tools in a temporary Python environment under 
 ```powershell
 python -m pip install -r requirements-ci.txt -r requirements-voice-generation-ci.txt -r requirements-audit-ci.txt
 python -m pip check
-pip-audit -r requirements.txt -r requirements-voice-generation.txt
+python scripts/audit-python-dependencies.py
 pip-licenses --from=mixed --format=table
 ```
 
 `pip check` detects installed dependency conflicts. For audit findings, check fixed versions and compatibility. Compare license results with upstream declarations. Before running these commands, confirm that `python` and the audit tools belong to the temporary environment.
+
+## Python audits and temporary exception
+
+CI runs `pip-audit --strict` separately for the runtime ranges and pinned CI snapshot, including the optional voice dependencies in both. The raw reports in `pip-audit.json` and `pip-audit-ci.json` retain all findings.
+
+As of 2026-12-25, [Pillow advisory CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) concerns `ImageMath` operations unused by this project. [Upstream merged a patch](https://github.com/python-pillow/Pillow/pull/10641) but has yet to release a fixed package. CI issues a warning and defers the finding only when both reports list this advisory alone for Pillow 13.0.0 with no fixed versions and the source scan finds no references to `ImageMath` or `_imagingmath`. The exception expires at 00:00 UTC on 2027-01-15. Once a fixed version ships, raise the minimum in `requirements.txt`, update `requirements-ci.txt` and the third-party notices, and remove the exception.
 
 ## Known Harness deferrals
 
